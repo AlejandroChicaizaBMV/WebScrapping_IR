@@ -1,0 +1,28 @@
+# Documentos de planificación local
+/INFORME_DEL_PROYECTO.md
+/PLAN_DE_TRABAJO.md
+
+# Entorno y configuración privada
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+
+# Python y herramientas
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Mantener las capturas locales hasta acordar el formato de entrega
+/data/raw/*
+!/data/raw/.gitkeep
