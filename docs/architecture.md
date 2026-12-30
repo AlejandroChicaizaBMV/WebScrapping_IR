@@ -62,7 +62,7 @@ El HTML recibido es el documento que devuelve el servidor. El DOM es el árbol d
 
 Se compararon los HTML originales con el DOM generado por Microsoft Edge al abrir las cinco copias locales sin recursos externos. Coincidieron el título, la categoría, el UPC, la descripción, el importe con su símbolo monetario, la clase de valoración, la disponibilidad, las reseñas y la ruta de la imagen. Los [selectores de las fichas](data_dictionary.md#selectores-de-las-fichas) permiten localizar estos datos en el HTML recibido sin ejecutar JavaScript.
 
-La comprobación cubre las cinco fichas indicadas. Para reproducirla en vivo, abrir cada enlace, consultar el código fuente y comparar los campos con la pestaña Elementos de las herramientas de desarrollo. Registrar cualquier diferencia antes de cerrar la exploración conjunta.
+La comprobación local cubre las cinco fichas indicadas. En la [revisión del PR #2](https://github.com/AlejandroChicaizaBMV/WebScrapping_IR/pull/2#pullrequestreview-6555020457), Murillo verificó además los selectores en *In Her Wake* y comparó el código fuente de *Soumission* con el DOM en vivo en la pestaña Elementos. Coincidieron la estructura de la descripción y los campos principales. Queda por registrar la comprobación en vivo de Chicaiza.
 
 ## Acceso y descarga · Murillo
 
@@ -70,7 +70,7 @@ Esta sección documenta las políticas de acceso, adquisición, manejo de errore
 
 ### Convenciones acordadas para M1 y M2
 
-Se registran los acuerdos preliminares confirmados por ambos integrantes:
+El [PR #3](https://github.com/AlejandroChicaizaBMV/WebScrapping_IR/pull/3) recoge las convenciones compartidas. El [manifiesto de M1](data_dictionary.md#manifiesto-de-m1) detalla las cuatro columnas que recibirá M2.
 
 - `doc_id` derivado del SHA-256 de la URL normalizada.
 - Manifiesto de entrada en `data/processed/urls.csv`.
@@ -94,7 +94,7 @@ Los parámetros adicionales no explícitos en esa lista (espera exponencial exac
 
 - **Solicitudes secuenciales:** un solo hilo y una sola petición en curso a la vez mediante sesión HTTP reutilizable (`requests.Session`). Sin paralelismo ni descargas simultáneas entre Chicaiza y Murillo.
 - **Pausa mínima:** esperar al menos 1 segundo tras cada solicitud saliente (incluidos reintentos). Si el encabezado `Retry-After` exige más tiempo, prevalece el valor mayor.
-- **Timeout:** 15 segundos por solicitud (acordado). Se propone evaluar en la especificación de M2 si se usa un límite global (`15`) o separado para conexión y lectura (por ejemplo `(5, 15)`).
+- **Timeout.** La referencia acordada es de 15 segundos. En Requests, `timeout=15` aplica ese valor a la conexión y a la espera de datos. La duración total de la descarga puede superarlo. Confirmar con Murillo si ambos módulos usarán ese valor o tiempos separados, por ejemplo `(5, 15)` para conexión y lectura.
 - **Reintentos limitados y espera creciente:** máximo de 3 reintentos (acordado) **únicamente para errores transitorios** (`HTTP 429`, `500`, `503`, y opcionalmente `502`/`504`, timeout y errores de conexión). Se propone interpretar el límite como 3 reintentos posteriores al intento inicial (hasta 4 intentos totales), aplicando espera exponencial creciente (propuesta: `2 s`, `4 s` y `8 s`). No se reintentan `HTTP 404` ni respuestas que no sean HTML.
 - **Respeto de `Retry-After`:** cuando el servidor incluya `Retry-After` (en segundos o fecha HTTP-date), esperar al menos ese intervalo antes de reintentar. Si el valor supera un umbral razonable (por definir en la especificación de M2) o aparecen respuestas `429` consecutivas, detener la ejecución y registrar el motivo; no intentar eludir bloqueos.
 - **Coordinación entre integrantes:** acordar horario antes de lanzar M1 o M2 contra el servidor remoto y compartir la misma captura local con su manifiesto y log. Se propone enviar un `User-Agent` identificativo del proyecto académico (por ejemplo, `WebScrapping_IR-academic/1.0`).
@@ -110,7 +110,7 @@ En ningún caso M2 guardará páginas de error como fichas válidas ni detendrá
 | `HTTP 429` | Sí (hasta 3) | Respetar `Retry-After` si existe; si no, espera creciente. Si persiste o se repite en varias URLs seguidas, detener o reducir la descarga. | Si falla tras agotar intentos, estado de fallo, `http_status=429`, causa en `error`. |
 | `HTTP 500` | Sí (hasta 3) | Tratar como error transitorio del servidor; aplicar espera creciente y respetar `Retry-After` si aparece. No guardar el cuerpo como libro. | Estado de fallo, `http_status=500`, detalle en `error` si persiste. |
 | `HTTP 503` | Sí (hasta 3) | Tratar como indisponibilidad temporal; respetar `Retry-After` cuando venga en la respuesta y aplicar espera creciente. | Estado de fallo, `http_status=503`, detalle en `error` si persiste. |
-| Timeout (> 15 s) | Sí (hasta 3) | Reintentar con espera creciente sin guardar archivo parcial. | Estado de fallo, `http_status` vacío (sin respuesta HTTP completa), detalle en `error`. |
+| Tiempo de espera de conexión o lectura agotado | Sí (hasta 3) | Reintentar con espera creciente sin guardar archivo parcial. | Estado de fallo, `http_status` vacío si no hubo respuesta completa, detalle en `error`. |
 | Error de conexión (DNS, socket, TLS) | Sí (hasta 3) | Reintentar con espera creciente; si falla de forma reiterada por pérdida de red, detener para reanudar luego. | Estado de fallo, `http_status` vacío, excepción resumida en `error`. |
 | Contenido no HTML | No | Comprobar `Content-Type` (esperado `text/html` o `application/xhtml+xml`). Si llega PDF, imagen, JSON u otro tipo, descartar sin guardar ni reintentar. | Estado de fallo, `http_status` real (p. ej. `200`), `html_path` y `sha256` vacíos, motivo en `error`. |
 | Fallo de escritura en disco | No | Eliminar cualquier archivo temporal incompleto y no marcar la ficha como válida. Ante falta de espacio o permisos, abortar la ejecución para evitar perder registros. | Estado de fallo, `http_status` recibido si aplica, `html_path` y `sha256` vacíos, detalle de E/S en `error`. |
@@ -140,7 +140,7 @@ $$\text{Cobertura} = \frac{\text{fichas válidas adquiridas}}{\text{URLs únicas
   - **Cobertura = 1,00 (100 %):** todas las URLs del manifiesto cuentan con HTML válido e íntegro; aún debe contrastarse el denominador frente a las 1.000 fichas anunciadas por el sitio para confirmar que M1 recorrió las 50 páginas.
   - **Cobertura < 1,00:** existen fichas faltantes por `404`, `429`, `5xx`, timeouts, respuestas no HTML o fallos de escritura. Deben desglosarse las causas usando `crawl_log.csv`, reintentar los errores transitorios en una nueva pasada reanudable y documentar el impacto sobre las conclusiones si alguna ficha resulta irrecuperable.
 
-## Pendientes de la orden 0
+## Seguimiento de la orden 0
 
 ### Murillo · Acceso y descarga
 
@@ -150,6 +150,13 @@ $$\text{Cobertura} = \frac{\text{fichas válidas adquiridas}}{\text{URLs únicas
 
 ### Chicaiza y Murillo · Revisión conjunta
 
-- [ ] Contrastar las evidencias con el DOM en vivo y registrar la revisión de ambos.
-- [ ] Acordar la política de acceso común a M1 y M2 antes del rastreo.
-- [ ] Confirmar el identificador estable, los formatos y las rutas de intercambio en el [diccionario de datos](data_dictionary.md).
+- [x] Documentar el contraste local de cinco fichas y la revisión independiente de Murillo con el DOM en vivo de *Soumission*.
+- [x] Registrar la política común de acceso secuencial, la pausa mínima, el tiempo de espera de referencia y el máximo de reintentos.
+- [x] Registrar el identificador, el formato del manifiesto y las rutas acordadas para el catálogo y las fichas.
+- [ ] Chicaiza debe registrar su contraste del código fuente con el DOM en vivo en el [registro de revisiones](review_log.md).
+- [ ] Confirmar juntos los detalles de normalización y representación del [contrato entre M1 y M2](data_dictionary.md#contrato-entre-m1-y-m2).
+
+### Decisiones para las especificaciones
+
+- [ ] **M1 y M2.** Acordar con Murillo el `User-Agent`, los tiempos de conexión y lectura, si los tres reintentos se suman al intento inicial, las pausas propuestas de 2, 4 y 8 segundos y el criterio para detenerse ante limitaciones del servidor. Coordinar el horario antes de la captura.
+- [ ] **M2.** Confirmar con Murillo el uso de un archivo temporal y su sustitución atómica, además de las decisiones sobre el [registro de descargas](data_dictionary.md#decisiones-para-la-especificación-de-m2).

@@ -14,14 +14,14 @@ La parte de Chicaiza cubre el descubrimiento de enlaces, la salida de M1 y los s
 
 ## Manifiesto de M1
 
-`urls.csv` será la entrada de M2. Cada fila representa una ficha única descubierta en el catálogo. Los cuatro valores son obligatorios. El título y el UPC quedan fuera del manifiesto.
+M1 entregará a M2 el archivo `data/processed/urls.csv`, codificado en UTF-8 y separado por comas, según las [convenciones acordadas](architecture.md#convenciones-acordadas-para-m1-y-m2). Cada fila representa una ficha única descubierta en el catálogo. Los cuatro valores son obligatorios. El título y el UPC quedan fuera del manifiesto.
 
 | Columna | Tipo | Origen y validación | Ejemplo o estado |
 |---|---|---|---|
-| `doc_id` | Texto | Identificador estable, único e independiente del extractor y del orden de visita. Se propone derivarlo de la URL normalizada. | Algoritmo pendiente de acuerdo. |
+| `doc_id` | Texto | SHA-256 de la URL normalizada de la ficha. Identificador único, estable e independiente del extractor y del orden de visita. | M2 reutiliza el identificador de M1. Falta confirmar su representación textual. |
 | `source_url` | URL absoluta | Resolver y normalizar el enlace de la ficha. Verificar dominio y unicidad. | `https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html` |
-| `catalogue_url` | URL absoluta | Página del catálogo que contiene el enlace. Se propone conservar la primera aparición ante duplicados. | `https://books.toscrape.com/` |
-| `discovered_at` | Fecha y hora UTC | Registrar el instante de descubrimiento. Se propone ISO 8601 con sufijo `Z`. | Nombre y formato pendientes de acuerdo. |
+| `catalogue_url` | URL absoluta | Página del catálogo donde se encontró la ficha por primera vez. Ante duplicados se conserva la primera aparición. | `https://books.toscrape.com/` |
+| `discovered_at` | Fecha y hora UTC | Instante del primer descubrimiento en formato ISO 8601 y zona UTC. | Confirmar si se exigirá el sufijo `Z` en lugar de admitir también `+00:00`. |
 
 **Ejemplo de resolución.** En la portada, el atributo `href` vale `catalogue/a-light-in-the-attic_1000/index.html`. Al resolverlo contra `https://books.toscrape.com/` se obtiene el valor de `source_url` de la tabla. El sufijo numérico de la ruta no se utiliza para generar otras direcciones.
 
@@ -98,15 +98,23 @@ abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789,https://books.t
 - **Cardinalidad y reanudación (propuesta):** se recomienda decidir en la especificación de M2 si `crawl_log.csv` mantendrá exactamente una fila actualizada por `doc_id` (1:1, actualizando al reintentar) o un historial *append-only* (1:N, conservando intentos previos y usando el registro más reciente por `fetched_at` para calcular cobertura y decidir si se reanuda).
 - **Integridad previa a M3/M4:** los extractores deben procesar únicamente los `doc_id` presentes en `urls.csv` cuya entrada en `crawl_log.csv` valide `status=ok`, existencia del archivo en `html_path` y coincidencia de `sha256`. Ningún `doc_id` de `crawl_log.csv` debe ser ajeno al manifiesto `urls.csv`.
   
-## Pendientes de la orden 0
+## Seguimiento de la orden 0
 
 ### Murillo · Registro de M2
 
 - [x] Definir el esquema de `crawl_log.csv` según la sección 7 del enunciado, con tipos, nulos, estados HTTP y ejemplos de éxito y fallo.
 - [x] Documentar la relación entre `doc_id`, el archivo HTML local, su ruta, tamaño y huella SHA-256.
 
-### Chicaiza y Murillo · Contrato entre M1 y M2
+### Contrato entre M1 y M2
 
-- [ ] Acordar la normalización de URL, la generación de `doc_id` y el tratamiento de duplicados.
-- [ ] Confirmar el nombre y formato de la fecha de descubrimiento, las rutas, la codificación y el delimitador de los CSV.
-- [ ] Validar con un manifiesto pequeño que M2 interpreta las cuatro columnas de M1.
+- [x] Usar direcciones absolutas normalizadas, identificar cada ficha por el SHA-256 de su URL y conservar la primera aparición.
+- [x] Fijar las cuatro columnas de `data/processed/urls.csv`, la codificación UTF-8, el separador de coma y la fecha `discovered_at` en ISO 8601 UTC.
+- [ ] Chicaiza y Murillo deben precisar cómo tratar rutas equivalentes, barras finales y parámetros significativos antes de calcular el identificador. Confirmar la codificación de la URL para el cálculo y si se representará el resultado con 64 caracteres hexadecimales en minúsculas.
+- [ ] Acordar la representación de UTC en `discovered_at` y `fetched_at`.
+- [ ] Durante la integración de M1 y M2, validar con un manifiesto pequeño que M2 interpreta las cuatro columnas y conserva los identificadores.
+
+### Decisiones para la especificación de M2
+
+- [ ] Murillo y Chicaiza deben confirmar la ruta de `crawl_log.csv`, los valores de `status` y cómo registrar una ficha omitida al reanudar sin perder su estado de validez.
+- [ ] Elegir entre una fila por documento con historial de fallos separado o varias filas por documento. Definir qué registro determina la cobertura y cómo se conservan los fallos anteriores.
+- [ ] Precisar si `elapsed_ms` corresponde al último intento o al ciclo completo con sus esperas.
