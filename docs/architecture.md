@@ -74,15 +74,15 @@ Esta sección documenta las políticas de acceso, adquisición, manejo de errore
 
 El [PR #3](https://github.com/AlejandroChicaizaBMV/WebScrapping_IR/pull/3) recoge las convenciones compartidas. El [manifiesto de M1](data_dictionary.md#manifiesto-de-m1) detalla las cuatro columnas que recibirá M2.
 
-- `doc_id` derivado del SHA-256 de la URL normalizada.
+- `doc_id` será el SHA-256 de la URL normalizada codificada en UTF-8, expresado con 64 dígitos hexadecimales en minúsculas.
 - Manifiesto de entrada en `data/processed/urls.csv`.
-- Archivos CSV codificados en UTF-8 y separados por coma.
-- Fechas en formato ISO 8601 en UTC, con `discovered_at` como nombre del campo de descubrimiento en `urls.csv`.
-- URLs absolutas y normalizadas; ante duplicados se conserva la primera aparición.
+- CSV en UTF-8 sin BOM con separador de coma y formato RFC 4180.
+- Fechas ISO 8601 en UTC con sufijo `Z`. El instante de descubrimiento se llama `discovered_at`.
+- Resolver enlaces relativos, convertir el dominio a minúsculas y quitar el fragmento. Conservar la ruta, incluidas sus mayúsculas y barras finales, y los parámetros significativos. Conservar la primera aparición de cada URL normalizada.
 - HTML del catálogo en `data/raw/catalogue/` y fichas individuales en `data/raw/books/` con nombre `{doc_id}.html`.
-- Espera mínima de 1 segundo entre solicitudes, timeout de 15 segundos y máximo de 3 reintentos.
+- Pausa mínima de 1 segundo entre solicitudes, 5 segundos para conectar, 15 segundos de espera de lectura y hasta 3 reintentos adicionales.
 
-Los parámetros adicionales no explícitos en esa lista (espera exponencial exacta, `User-Agent`, ruta de `crawl_log.csv`, nombres de estados de `status` y escritura atómica) se plantean aquí como **propuestas operativas** para confirmar en la especificación formal de M2 antes de implementar.
+Tras el PR #3, el equipo concretó los tiempos de conexión y lectura y acordó conservar el historial de adquisición en `data/processed/crawl_log.csv`. El [diccionario de datos](data_dictionary.md#decisiones-para-la-especificación-de-m2) describe las reglas por intento.
 
 ### Política de acceso al sitio web
 
@@ -96,10 +96,10 @@ Los parámetros adicionales no explícitos en esa lista (espera exponencial exac
 
 - **Solicitudes secuenciales:** un solo hilo y una sola petición en curso a la vez mediante sesión HTTP reutilizable (`requests.Session`). Sin paralelismo ni descargas simultáneas entre Chicaiza y Murillo.
 - **Pausa mínima:** esperar al menos 1 segundo tras cada solicitud saliente (incluidos reintentos). Si el encabezado `Retry-After` exige más tiempo, prevalece el valor mayor.
-- **Timeout.** La referencia acordada es de 15 segundos. En Requests, `timeout=15` aplica ese valor a la conexión y a la espera de datos. La duración total de la descarga puede superarlo. Confirmar con Murillo si ambos módulos usarán ese valor o tiempos separados, por ejemplo `(5, 15)` para conexión y lectura.
-- **Reintentos limitados y espera creciente:** máximo de 3 reintentos (acordado) **únicamente para errores transitorios** (`HTTP 429`, `500`, `503`, y opcionalmente `502`/`504`, timeout y errores de conexión). Se propone interpretar el límite como 3 reintentos posteriores al intento inicial (hasta 4 intentos totales), aplicando espera exponencial creciente (propuesta: `2 s`, `4 s` y `8 s`). No se reintentan `HTTP 404` ni respuestas que no sean HTML.
+- **Timeout.** Usar `timeout=(5, 15)` en Requests. El primer valor limita la espera de conexión y el segundo la espera entre datos durante la lectura. La duración total de la descarga puede superar los 15 segundos.
+- **Reintentos.** Para fallos transitorios como HTTP 429, 500, 503, tiempo de espera agotado o errores de conexión, realizar hasta tres reintentos después de la petición inicial. Esperar 2, 4 y 8 segundos respectivamente, con un máximo de cuatro intentos. No reintentar HTTP 404 ni respuestas de tipo distinto de HTML.
 - **Respeto de `Retry-After`:** cuando el servidor incluya `Retry-After` (en segundos o fecha HTTP-date), esperar al menos ese intervalo antes de reintentar. Si el valor supera un umbral razonable (por definir en la especificación de M2) o aparecen respuestas `429` consecutivas, detener la ejecución y registrar el motivo; no intentar eludir bloqueos.
-- **Coordinación entre integrantes:** acordar horario antes de lanzar M1 o M2 contra el servidor remoto y compartir la misma captura local con su manifiesto y log. Se propone enviar un `User-Agent` identificativo del proyecto académico (por ejemplo, `WebScrapping_IR-academic/1.0`).
+- **Coordinación.** M1 y M2 enviarán `User-Agent: WebScrapping_IR-academic/1.0`. Coordinar el horario de la captura y compartir los HTML con su manifiesto y registro.
 
 ### Manejo de errores
 
@@ -123,11 +123,11 @@ La comprobación del `404` de `robots.txt` confirma por qué no basta revisar `C
 
 - **Conservación de bytes originales:** guardar directamente `resp.content` en modo binario (`"wb"`), sin recodificar el texto ni reformatear el HTML. En las inspecciones de *Books to Scrape* se observó que el servidor envía `Content-Type: text/html` sin `charset` (por lo que `requests` infiere `ISO-8859-1`), mientras que fichas como *Soumission* declaran `<meta http-equiv="content-type" content="text/html; charset=UTF-8" />`. Conservar los bytes evita *mojibake* (`£`, `nôtre`, `s’engage`, `…`, `’`) y permite que M3/M4 lean siempre desde la fuente original.
 - **Organización de directorios:** las páginas del catálogo generadas por M1 se almacenarán en `data/raw/catalogue/` y las fichas individuales adquiridas por M2 en `data/raw/books/`. Ambos directorios permanecen fuera de los experimentos remotos una vez hecha la captura.
-- **Asociación mediante `doc_id`:** cada ficha se nombra `{doc_id}.html` (SHA-256 de la URL normalizada, propuesta: 64 caracteres hexadecimales en minúsculas). Esto evita nombres duplicados, caracteres inválidos en Windows (como `:`) y acoplamiento al UPC (`book_id`) o al título.
-- **Validación de archivos descargados:** antes de aceptar una ficha como válida, comprobar `http_status == 200`, `Content-Type` HTML, tamaño mayor que 0 bytes y escritura completada sin errores. Se propone escribir primero a un archivo temporal (p. ej. `.tmp`) y renombrar atómicamente a `{doc_id}.html`.
+- **Asociación mediante `doc_id`:** cada ficha se nombra `{doc_id}.html` (SHA-256 de la URL normalizada, 64 caracteres hexadecimales en minúsculas). Esto evita nombres duplicados, caracteres inválidos en Windows (como `:`) y acoplamiento al UPC (`book_id`) o al título.
+- **Validación de archivos descargados:** antes de aceptar una ficha como válida, comprobar `http_status == 200`, `Content-Type` HTML, tamaño mayor que 0 bytes y escritura completada sin errores. Escribir en un archivo temporal `.tmp` del mismo directorio, validar el contenido y sustituir atómicamente el destino `{doc_id}.html` antes de registrar el éxito.
 - **Integridad mediante SHA-256:** tras guardar (o validar) los bytes del HTML, calcular su hash SHA-256 y registrarlo en la columna `sha256` de `crawl_log.csv` (distinto del `doc_id`, que se calcula sobre la URL). Al compartir la captura o reanudar, comparar `sha256` y tamaño en bytes detecta archivos corruptos o truncados.
-- **Reanudación y prevención de duplicados:** al iniciar, M2 leerá el manifiesto `urls.csv` (descartando o informando cualquier `doc_id` repetido) y el estado previo de `crawl_log.csv` (ruta propuesta: `data/processed/crawl_log.csv`). Si un `doc_id` ya figura con descarga exitosa, su archivo existe en `data/raw/books/{doc_id}.html`, tiene tamaño > 0 y su SHA-256 coincide con el log, se omite la solicitud de red salvo que se solicite explícitamente actualizar. Si el archivo falta o el hash no coincide, se vuelve a descargar.
-- **Registro de éxitos y fallos:** `crawl_log.csv` conservará tanto las descargas exitosas como los intentos fallidos (sin borrar los errores) para auditar la adquisición y reproducir la cobertura. El detalle de columnas se documenta en el [diccionario de datos](data_dictionary.md).
+- **Reanudación.** Leer `data/processed/urls.csv` y consultar el historial de `data/processed/crawl_log.csv`. Si una descarga previa válida conserva su tamaño y SHA-256 en disco, registrar `skipped` con la referencia al archivo verificado y evitar la solicitud, salvo actualización explícita. Si falta el archivo o no coincide la huella, volver a descargarlo.
+- **Historial.** Añadir una fila por intento, conservando los fallos aunque un intento posterior tenga éxito. Registrar también las omisiones verificadas. El [diccionario de datos](data_dictionary.md) detalla los once campos.
 
 ### Cobertura de adquisición
 
@@ -152,12 +152,12 @@ $$\text{Cobertura} = \frac{\text{fichas válidas adquiridas}}{\text{URLs únicas
 
 ### Chicaiza y Murillo · Revisión conjunta
 
-- [x] Documentar el contraste automatizado del DOM en vivo de cinco fichas desde el equipo de Chicaiza y la revisión manual de Murillo sobre *Soumission*.
+- [x] Registrar el contraste automatizado de cinco fichas y las verificaciones manuales de [Chicaiza y Murillo](review_log.md#contraste-del-dom-en-vivo).
 - [x] Registrar la política común de acceso secuencial, la pausa mínima, el tiempo de espera de referencia y el máximo de reintentos.
 - [x] Registrar el identificador, el formato del manifiesto y las rutas acordadas para el catálogo y las fichas.
-- [ ] Confirmar juntos los detalles de normalización y representación del [contrato entre M1 y M2](data_dictionary.md#contrato-entre-m1-y-m2).
+- [x] Acordar la normalización de URL, la representación de `doc_id` y las fechas UTC del [contrato entre M1 y M2](data_dictionary.md#contrato-entre-m1-y-m2).
 
 ### Decisiones para las especificaciones
 
-- [ ] **M1 y M2.** Acordar con Murillo el `User-Agent`, los tiempos de conexión y lectura, si los tres reintentos se suman al intento inicial, las pausas propuestas de 2, 4 y 8 segundos y el criterio para detenerse ante limitaciones del servidor. Coordinar el horario antes de la captura.
-- [ ] **M2.** Confirmar con Murillo el uso de un archivo temporal y su sustitución atómica, además de las decisiones sobre el [registro de descargas](data_dictionary.md#decisiones-para-la-especificación-de-m2).
+- [x] **M1 y M2.** Adoptar el identificador HTTP del proyecto, los tiempos de conexión y lectura y los reintentos con espera creciente y respeto de `Retry-After`.
+- [x] **M2.** Adoptar la escritura atómica con `.tmp` y el [historial por intento](data_dictionary.md#decisiones-para-la-especificación-de-m2).
