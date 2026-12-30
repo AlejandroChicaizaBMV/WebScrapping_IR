@@ -69,7 +69,7 @@ Esta especificación recoge también tres precisiones operativas pendientes tras
 
 $$\text{Cobertura} = \frac{\text{fichas válidas adquiridas}}{\text{URLs únicas descubiertas}}$$
 
-* **Denominador:** número de `doc_id` únicos válidos en `urls.csv`. Si es `0`, la cobertura se reporta como `0.0`.
+* **Denominador:** número de `doc_id` únicos válidos en `urls.csv`. Debe ser mayor que `0`: un manifiesto vacío (solo cabecera, `0` filas) produce una cobertura indefinida (`0/0`) y se rechaza como entrada inválida (`ValueError` / `exit_code=2`), distinguiéndolo de `0` fichas válidas sobre `N > 0` URLs (`0.0` / `0.00 %`), en coherencia con `docs/architecture.md`.
 * **Numerador:** número de `doc_id` únicos **pertenecientes a `urls.csv`** cuya última entrada válida (`ok` o `skipped`) en `crawl_log.csv` cuenta con archivo existente en `output_dir/{doc_id}.html` de tamaño `> 0`, tamaño coincidente con `bytes` y huella coincidente con `sha256`. Cada `doc_id` se cuenta como máximo una vez aunque tenga filas `ok`, `skipped` y `failed` previas.
 
 ### Tipos e interfaces públicas de `src/downloader.py`
@@ -87,6 +87,7 @@ class DownloaderConfig:
     max_retry_after_s: float = 60.0
     max_consecutive_429: int = 3
     max_consecutive_conn_errors: int = 5
+    max_redirects: int = 5
     max_error_length: int = 240
     force: bool = False
 
@@ -129,13 +130,13 @@ Funciones públicas principales:
 
 | Firma | Responsabilidad |
 |---|---|
-| `load_manifest(manifest_path: Path, allowed_host: str = "books.toscrape.com") -> tuple[list[ManifestRow], int]` | Lee y valida `urls.csv` en UTF-8 sin BOM, verifica columnas/formatos/SHA-256 de `doc_id`, conserva la primera aparición de cada `doc_id` y devuelve `(filas_unicas, duplicados_descartados)`. |
+| `load_manifest(manifest_path: Path, allowed_host: str = "books.toscrape.com") -> tuple[list[ManifestRow], int]` | Lee y valida `urls.csv` en UTF-8 sin BOM, verifica columnas/formatos/SHA-256 de `doc_id`, rechaza manifiestos vacíos (solo cabecera), conserva la primera aparición de cada `doc_id` y devuelve `(filas_unicas, duplicados_descartados)`. |
 | `is_allowed_url(url: str, allowed_host: str = "books.toscrape.com") -> bool` | Valida esquema `http`/`https`, ausencia de fragmento y coincidencia exacta de host en minúsculas. |
 | `is_html_content_type(header_value: str \| None) -> bool` | Extrae el tipo MIME (antes de `;`, sin espacios, en minúsculas) y acepta solo `text/html` o `application/xhtml+xml`. |
 | `parse_retry_after(header_value: str \| None, now_utc: datetime) -> float \| None` | Interpreta `Retry-After` en segundos enteros (`delay-seconds`) o fecha `HTTP-date` (RFC 9110); devuelve `0.0` si la fecha ya expiró y `None` si falta o es inválido. |
 | `verify_local_file(target_path: Path, expected_bytes: int, expected_sha256: str) -> bool` | Comprueba existencia, archivo regular, tamaño `> 0` igual a `expected_bytes` y coincidencia SHA-256 sobre sus bytes en disco. |
 | `load_last_valid_entries(log_path: Path) -> dict[str, CrawlLogRow]` | Recorre `crawl_log.csv` (si existe) y devuelve la última fila con `status` en `{"ok", "skipped"}` por `doc_id`. |
-| `compute_coverage(manifest_doc_ids: set[str], log_path: Path, output_dir: Path) -> tuple[int, int, float]` | Calcula `(validos_unicos, total_unicos, cobertura)` verificando integridad física en `output_dir`. |
+| `compute_coverage(manifest_doc_ids: set[str], log_path: Path, output_dir: Path) -> tuple[int, int, float]` | Calcula `(validos_unicos, total_unicos, cobertura)` verificando integridad física en `output_dir`; lanza `ValueError` si `manifest_doc_ids` está vacío (cobertura indefinida). |
 | `download_manifest(manifest_path: Path, output_dir: Path, log_path: Path, *, config: DownloaderConfig \| None = None, base_dir: Path \| None = None, session: requests.Session \| None = None, sleep_fn: Callable[[float], None] = time.sleep, monotonic_fn: Callable[[], float] = time.monotonic, now_utc_fn: Callable[[], datetime] = ...) -> DownloadSummary` | Orquesta validación, reanudación, descargas secuenciales, escritura atómica, log 1:N, frenos de seguridad y reporte final. |
 | `main(argv: list[str] \| None = None) -> int` | Punto de entrada CLI; devuelve el código de salida (`0`, `1` o `2`). |
 
@@ -169,9 +170,9 @@ Códigos de salida:
 
 ### Precondiciones
 
-* `data/processed/urls.csv` existe, está codificado en UTF-8 sin BOM y contiene la cabecera con las cuatro columnas exigidas (`doc_id`, `source_url`, `catalogue_url`, `discovered_at`).
+* `data/processed/urls.csv` existe, está codificado en UTF-8 sin BOM y contiene la cabecera con las cuatro columnas exigidas (`doc_id`, `source_url`, `catalogue_url`, `discovered_at`) y al menos una fila de datos.
 * La carpeta padre de `output_dir` y de `log_path` tiene permisos de escritura (M2 creará los directorios faltantes con `mkdir(parents=True, exist_ok=True)`).
-* Antes de ejecutar M2 contra el catálogo completo remoto, Chicaiza y Murillo coordinarán horario para evitar peticiones simultáneas desde ambos equipos.
+* Antes de ejecutar M2 contra el catálogo completo remoto, Chicaiza y Murillo coordinarán horario para evitar peticiones simultáneas desde ambos equipos y verificarán previamente `data/processed/crawl_summary.json` (`status == "complete"` y `output_manifest == "data/processed/urls.csv"`), evitando confundir un `urls.csv` antiguo con una última ejecución de M1 en estado `partial`.
 
 ### Restricciones operativas y de seguridad
 
@@ -180,7 +181,8 @@ Códigos de salida:
 * **Sin descarga de imágenes ni navegador:** solo peticiones `GET` sobre las URLs de fichas listadas en `urls.csv`.
 * **Pausa mínima:** antes de cada solicitud HTTP saliente posterior a la primera, garantizar al menos `1.0 s` transcurridos desde el fin de la solicitud anterior (según `monotonic_fn`). No se duerme para filas `skipped`.
 * **Timeout separado:** pasar `timeout=(5.0, 15.0)` a `session.get(...)` (5 s de conexión, 15 s entre datos recibidos en lectura; la duración total puede superar 15 s).
-* **Orden estricto de validación tras `HTTP`:** comprobar en orden: (1) `http_status == 200`, (2) `is_allowed_url(resp.url)` (tras redirecciones `allow_redirects=True`), (3) `is_html_content_type(resp.headers.get("Content-Type"))`, (4) `len(resp.content) > 0`, (5) escritura atómica en `{doc_id}.html.tmp`, validación del tamaño escrito y `os.replace()` a `{doc_id}.html`.
+* **Validación previa de redirecciones (`allow_redirects=False`):** en cada `GET` se desactivan las redirecciones automáticas para no enviar ninguna solicitud fuera de alcance. Ante un `301`, `302`, `303`, `307` o `308`, se lee `Location`, se resuelve respecto a la URL actual con `urllib.parse.urljoin` y, **antes** de emitir el siguiente salto, se comprueba: (a) `Location` presente y válido, (b) `is_allowed_url(next_url, allowed_host)` (esquema `http`/`https`, sin credenciales ni fragmento y host exacto `books.toscrape.com`), (c) ausencia de ciclos respecto a las URLs ya visitadas en esa cadena y (d) máximo `max_redirects=5` saltos. Cada salto permitido respeta la pausa mínima de `1.0 s`.
+* **Orden estricto de validación tras `HTTP`:** comprobar en orden: (1) `http_status == 200`, (2) `is_allowed_url(resp.url, allowed_host)` sobre la URL del salto confirmado, (3) `is_html_content_type(resp.headers.get("Content-Type"))`, (4) `len(resp.content) > 0`, (5) escritura atómica en `{doc_id}.html.tmp`, validación del tamaño escrito y `os.replace()` a `{doc_id}.html`.
 * **Integridad y limpieza de temporales:** si ocurre cualquier `OSError` durante escritura, `fsync` o `os.replace`, eliminar `{doc_id}.html.tmp` (`missing_ok=True`), registrar `failed` (sin `bytes`, `html_path` ni `sha256`), y detener la ejecución para evitar perder registros.
 * **No eludir bloqueos:** no rotar `User-Agent`, no usar proxies ni reintentar indefinidamente ante señales de limitación.
 * **Higiene de pruebas y secretos:** ninguna prueba automatizada (`pytest`) puede hacer solicitudes masivas a Internet; no incluir credenciales, tokens ni encabezados sensibles en `crawl_log.csv`.
@@ -206,12 +208,12 @@ Códigos de salida:
 | Otros códigos HTTP (p. ej. `403`, `400`, `502`, `504`) | No | No guarda cuerpo. Reinicia `consecutive_429` y conexión. | Una fila `failed` con `http_status` real, `final_url`, `elapsed_ms`, archivos vacíos y `error`. |
 | `ConnectTimeout` (> 5 s) / `ReadTimeout` (> 15 s) | Sí (hasta 3) | Capturado **antes** de `ConnectionError`. No guarda archivo parcial. | Una fila `failed` por intento; `final_url`, `http_status` y archivos vacíos; `elapsed_ms` real; `error` distingue conexión vs. lectura. |
 | `requests.ConnectionError` (DNS, socket, TLS) | Sí (hasta 3) | Incrementa `consecutive_conn_errors`. Al llegar a `5`, detiene (`exit_code=1`). | Una fila `failed` por intento; `final_url`, `http_status` y archivos vacíos; `elapsed_ms` real; excepción resumida en `error`. |
-| Redirección fuera de `books.toscrape.com` (o esquema no `http`/`https`) | No | Descarta respuesta sin guardar ni reintentar. | `status=failed`, `http_status` recibido, `final_url` rechazada, `elapsed_ms`, archivos vacíos, motivo en `error`. |
+| Redirección `301`/`302`/`303`/`307`/`308` inválida (sin `Location`, fuera de `books.toscrape.com`, esquema no `http`/`https`, fragmento, ciclo o `> 5` saltos) | No | **No** envía solicitud al destino rechazado; descarta la respuesta sin guardar archivo. | `status=failed`, `http_status` del `3xx`, `final_url` con la URL destino resuelta (o la URL actual si falta `Location`), `elapsed_ms`, archivos vacíos y motivo en `error`. |
 | Contenido no HTML (p. ej. `application/pdf`, `image/jpeg`, sin `Content-Type`) | No | Descarta respuesta sin guardar ni reintentar (incluso con `HTTP 200`). | `status=failed`, `http_status=200`, `final_url`, `elapsed_ms`, archivos vacíos, `error="Content-Type no válido: ..."`. |
 | `HTTP 200` + HTML con cuerpo vacío (`0` bytes) | No | No guarda archivo ni reintenta. | `status=failed`, `http_status=200`, `final_url`, `elapsed_ms`, archivos vacíos, `error="Respuesta HTML vacía (0 bytes)"`. |
 | Fallo de escritura en disco (`OSError` en `.tmp`, `fsync` o `os.replace`) | No | Elimina `.tmp` (`missing_ok=True`), detiene la ejecución (`stopped_reason="write_error"`, `exit_code=1`). | `status=failed`, `http_status=200`, `final_url`, `elapsed_ms`, archivos vacíos, detalle de E/S en `error`. |
 | Ficha válida ya existente (`force=False`) | No | Verifica tamaño y SHA-256 contra la última entrada válida del log; no realiza petición HTTP ni pausa. Si falta o no coincide el hash, procede a descargar. | `status=skipped`, `final_url`/`http_status`/`elapsed_ms`/`error` vacíos, `bytes`/`html_path`/`sha256` verificados en disco. |
-| Manifiesto faltante, columnas ausentes, `doc_id` mal formado o no coincidente con `source_url` | No | Lanza `ValueError` (en CLI devuelve `exit_code=2`) antes de hacer cualquier solicitud HTTP. | Sin modificaciones en `crawl_log.csv`. |
+| Manifiesto faltante, vacío (solo cabecera, `0` filas), columnas ausentes, `doc_id` mal formado o no coincidente con `source_url` | No | Lanza `ValueError` (en CLI devuelve `exit_code=2`) antes de hacer cualquier solicitud HTTP. | Sin modificaciones en `crawl_log.csv`. |
 | `doc_id` duplicado en `urls.csv` | No | Conserva la primera aparición y suma `1` a `manifest_duplicates`. | Solo se procesa la primera fila de ese `doc_id`. |
 
 ### Nota sobre duplicidad de `doc_id` y reanudación en disco
@@ -263,19 +265,19 @@ abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789,https://books.t
 ### Criterios de aceptación
 
 1. **Sin red masiva ni dependencias nuevas:** `pytest` ejecuta toda la suite de M2 en modo local con mocks y `tmp_path`, sin acceder a Internet y usando únicamente `requests==2.34.2` y librería estándar.
-2. **Validación estricta del manifiesto:** rechaza (`ValueError` / `exit_code=2`) archivos inexistentes, cabeceras incompletas, URLs fuera de `books.toscrape.com`, fragmentos `#...` o `doc_id` que no coincida con el SHA-256 de `source_url` en UTF-8; deduplica `doc_id` repetidos conservando la primera aparición.
+2. **Validación estricta del manifiesto:** rechaza (`ValueError` / `exit_code=2`) archivos inexistentes, manifiesto vacío (solo cabecera, `0` filas), cabeceras incompletas, URLs fuera de `books.toscrape.com`, fragmentos `#...` o `doc_id` que no coincida con el SHA-256 de `source_url` en UTF-8; deduplica `doc_id` repetidos conservando la primera aparición.
 3. **Conservación de bytes originales:** almacena exactamente `resp.content` en modo binario (p. ej. bytes UTF-8 con `£`, `nôtre` y `’` intactos aunque el encabezado HTTP omita `charset`).
-4. **Política HTTP verificable:** envía `User-Agent: WebScrapping_IR-academic/1.0`, pasa `timeout=(5.0, 15.0)`, mantiene pausa mínima de `1.0 s` entre solicitudes salientes consecutivas y respeta `max(1.0, backoff, retry_after)` con `2/4/8 s` y hasta `3` reintentos adicionales (`4` intentos totales).
+4. **Política HTTP verificable:** envía `User-Agent: WebScrapping_IR-academic/1.0`, pasa `timeout=(5.0, 15.0)`, usa `allow_redirects=False` validando `Location` antes de cada salto (relativas con `urljoin`, esquema/host exacto, ciclos y máximo `5` saltos), mantiene pausa mínima de `1.0 s` entre solicitudes salientes consecutivas (incluidos saltos) y respeta `max(1.0, backoff, retry_after)` con `2/4/8 s` y hasta `3` reintentos adicionales (`4` intentos totales).
 5. **Frenos de seguridad:** detiene la ejecución con `exit_code=1` ante `Retry-After > 60 s`, `3` respuestas `HTTP 429` consecutivas, `5` errores de conexión consecutivos o fallo de escritura en disco.
 6. **Validación y limpieza atómica:** no acepta como válidas respuestas no `200`, redirecciones fuera de dominio, `Content-Type` no HTML ni cuerpos vacíos; ante `OSError` en escritura, elimina `{doc_id}.html.tmp` y nunca deja un archivo parcial ni una fila `ok`.
 7. **Reanudación e historial 1:N:** conserva todos los intentos previos sin sobrescribir `crawl_log.csv`, emite `skipped` sin petición HTTP cuando el archivo local coincide en tamaño y `sha256`, redescarga si falta o está corrupto y omite `skipped` cuando `--force` está activo.
-8. **Cobertura exacta:** reporta `valid_docs_total / total_unique_urls` contando cada `doc_id` del manifiesto una sola vez y devolviendo `0.0` si el manifiesto no tiene URLs.
+8. **Cobertura exacta:** reporta `valid_docs_total / total_unique_urls` contando cada `doc_id` del manifiesto una sola vez (`0` válidas de `N > 0` da `0.0` / `0.00 %`); ante un manifiesto vacío (`0/0`, indefinida), lanza `ValueError` / `exit_code=2` sin peticiones HTTP ni cambios en `crawl_log.csv`.
 9. **Esquema CSV conforme:** `crawl_log.csv` se genera en UTF-8 sin BOM, coma, RFC 4180, con las 11 columnas exactas, nulos vacíos (`""`), fechas UTC con sufijo `Z` y `elapsed_ms` excluyendo esperas.
 10. **Alineación con M1 (fase de integración):** tras integrar M1 y M2, validar en local con un manifiesto pequeño real producido por M1 antes de coordinar la captura de las 1.000 fichas.
 
 ### Pruebas previstas en `tests/test_downloader.py`
 
-> **Nota sobre `tests/conftest.py`:** el *fixture* `fake_http_response` existente no incluye `.content`, `.url`, `.reason` ni cabeceras arbitrarias (como `Retry-After` o `application/pdf`). Para no alterar pruebas previas, `tests/test_downloader.py` definirá un *helper* local `make_response(...)` con esos atributos y usará sesiones falsas inyectadas (`FakeSession`).
+> **Nota sobre `tests/conftest.py`:** el *fixture* `fake_http_response` existente no incluye `.content`, `.url`, `.reason` ni cabeceras arbitrarias (como `Retry-After` o `application/pdf`). Para no alterar pruebas previas, `tests/test_downloader.py` definirá un *helper* local `make_response(...)` con esos atributos y usará sesiones falsas inyectadas (`FakeSession`). Para pruebas ejecutables reutilizables, una vez integrado el PR #8 en `main`, se recomienda tomar como entrada `tests/fixtures/catalogue/expected_urls.csv` (cuyos tres SHA-256 ya están verificados).
 
 | Grupo | Caso de prueba | Comportamiento verificado |
 |---|---|---|
@@ -283,7 +285,8 @@ abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789,https://books.t
 | Errores sin reintento | `test_http_404_no_retry` | Exactamente `1` petición, `status=failed`, `http_status=404`, sin archivo en disco. |
 | Errores sin reintento | `test_non_html_content_type_200_rejected` | `HTTP 200` con `application/pdf` y `text/plain` (y cabecera ausente): `1` petición, `failed`, sin archivo. |
 | Errores sin reintento | `test_empty_html_body_200_rejected` | `HTTP 200` `text/html` con `b""`: `failed`, sin archivo, sin reintentos. |
-| Redirecciones | `test_redirect_outside_domain_rejected` | `final_url` apuntando a otro host o subdominio ajeno: `failed`, sin archivo. |
+| Redirecciones | `test_redirect_outside_domain_rejected` | Respuesta `302` con `Location` hacia otro host o subdominio ajeno usando `allow_redirects=False`: exactamente `1` solicitud (sin contactar al destino externo), `status=failed`, sin archivo. |
+| Redirecciones | `test_redirect_relative_cycle_and_limit` | Resuelve `Location` relativa dentro del host respetando la pausa mínima de `1.0 s`; rechaza `Location` ausente, ciclos y cadenas mayores a `5` saltos sin seguir destinos inválidos. |
 | Errores transitorios | `test_http_429_retries_with_backoff_and_succeeds` | `429` → `429` → `200`: `3` intentos registrados (2 `failed` + 1 `ok`), esperas `[2.0, 4.0]`, cobertura `1.0`. |
 | `Retry-After` | `test_retry_after_seconds_and_http_date` | Prevalece `max(1.0, backoff, retry_after)` tanto para segundos enteros como para fecha HTTP-date (y fecha pasada usa `max(1.0, backoff)`). |
 | Freno `Retry-After` | `test_retry_after_above_cap_stops_run` | `Retry-After: 120`: no duerme, registra `failed`, detiene con `stopped_reason="retry_after_exceeded"` y `exit_code=1`. |
@@ -296,7 +299,8 @@ abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789,https://books.t
 | Actualización | `test_force_flag_redownloads_valid_file` | Con `force=True`, hace nueva solicitud HTTP y conserva el historial 1:N previo. |
 | Escritura atómica | `test_write_failure_cleans_tmp_and_stops` | Simula `OSError` al escribir o en `os.replace`: elimina `.tmp`, no crea `{doc_id}.html`, registra `failed` y devuelve `exit_code=1`. |
 | Manifiesto y duplicados | `test_manifest_deduplicates_and_rejects_bad_doc_id` | Conserva primera aparición de `doc_id` duplicado y lanza `ValueError` si el hash o el host no es válido. |
-| Cobertura y pausa | `test_coverage_counts_unique_valid_docs_and_min_delay` | Mezcla `ok`, `skipped`, `failed` y `404`; cobertura exacta sobre `doc_id` únicos y pausa mínima `>= 1.0 s` entre peticiones HTTP reales. |
+| Manifiesto vacío | `test_empty_manifest_rejected_as_invalid` | CSV con solo cabecera (`0` filas): lanza `ValueError`, CLI devuelve `exit_code=2`, `0` peticiones HTTP y `crawl_log.csv` no se crea ni se modifica. |
+| Cobertura y pausa | `test_coverage_counts_unique_valid_docs_and_min_delay` | Mezcla `ok`, `skipped`, `failed` y `404`; cobertura exacta sobre `doc_id` únicos (incluido `0/N = 0.0` sin confundirlo con `0/0`) y pausa mínima `>= 1.0 s` entre peticiones HTTP reales. |
 | CLI | `test_cli_exit_codes` | Verifica `exit_code=2` ante manifiesto inexistente y `0` al completar un manifiesto válido simulado. |
 
 ### Pruebas independientes previstas para el revisor (Chicaiza)
