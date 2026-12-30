@@ -116,10 +116,11 @@ Al iniciar cada módulo, registrar el Issue, el PR, la revisión argumentada, la
 
 | Módulo | Responsable | Revisor | Issue | PR y revisión | Pruebas y resultados | Commit integrado |
 |---|---|---|---|---|---|---|
-| [M1](specifications/M1-crawler.md) | Chicaiza | Murillo | Pendiente de creación | Murillo aceptó las tres propuestas con precisiones incorporadas en la especificación. PR de implementación pendiente. | Se comprobó el ejemplo local de dos páginas, cuatro enlaces, tres fichas únicas y un duplicado. La implementación sigue pendiente. | Pendiente |
+| [M1](specifications/M1-crawler.md) | Chicaiza | Murillo | [#9](https://github.com/AlejandroChicaizaBMV/WebScrapping_IR/issues/9) · Especificación e implementación | [PR #8](https://github.com/AlejandroChicaizaBMV/WebScrapping_IR/pull/8) · [Aprobación de Murillo sobre 1fafd3f](https://github.com/AlejandroChicaizaBMV/WebScrapping_IR/pull/8#pullrequestreview-6567631420). PR de implementación pendiente. | Murillo verificó las dos páginas sintéticas, tres identificadores, un duplicado, el CSV y los dos ejemplos JSON. | Pendiente |
 
 ## Uso de IA por módulo
 
 | Etapa | Solicitud resumida | Sugerencias y decisiones | Verificación y errores |
 |---|---|---|---|
 | M1 · Especificación | Preparar el descubrimiento de URL y un ejemplo para M2. | Se aceptaron la numeración local, el resumen JSON y el manifiesto parcial. Murillo precisó la numeración desde la portada, la trazabilidad de archivos y la separación entre fin del recorrido y recuento anunciado. | Se contrastaron los enlaces relativos de las dos páginas sintéticas con el CSV esperado y se recalcularon los tres identificadores con .NET. No se realizó un rastreo real. |
+| M1 · Revisión del PR #8 | Incorporar las tres observaciones de Murillo. | Se vinculó el Issue #9, se alinearon los umbrales con M2 y se añadió `invalid_links` para clasificar las tarjetas sin dirección válida. | Se distinguió el límite por página del umbral global de conexión y se separaron las incidencias de navegación del recuento de fichas. |

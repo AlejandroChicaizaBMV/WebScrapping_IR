@@ -51,8 +51,11 @@ Antes de entregar una ejecución a M2, comprobar que el resumen indica `complete
 | `output_manifest` | Ruta relativa del CSV publicado en esta ejecución. Usar `null` si no se logró publicar ninguno. |
 | `previous_complete_preserved` | Booleano. Verdadero cuando una ejecución parcial conserva un `urls.csv` anterior. |
 | `pages_visited`, `pages_failed` | Contadores de páginas distintas intentadas y, de ellas, las que finalmente fallaron. Cada página se cuenta una vez aunque haya reintentos. |
-| `raw_urls`, `unique_urls`, `duplicates_discarded` | Contadores de enlaces de ficha encontrados antes de filtrar, URL únicas admitidas y repeticiones válidas descartadas. |
-| `out_of_scope`, `cycles_avoided` | Cantidad de destinos excluidos por alcance y de regresos evitados a páginas de catálogo ya visitadas. |
+| `raw_urls` | Total de tarjetas `article.product_pod` procesadas antes de validar sus enlaces. Cada tarjeta aporta un candidato, incluso si carece de `href`. |
+| `unique_urls`, `duplicates_discarded` | Primeras apariciones de URL de ficha admitidas y repeticiones posteriores de esas mismas URL normalizadas. |
+| `invalid_links` | Tarjetas sin enlace de título, con `href` ausente, vacío, compuesto solo por un fragmento o imposible de resolver como URL válida. |
+| `out_of_scope` | Tarjetas con destino interpretable pero excluido por dominio, esquema o tipo de recurso. |
+| `cycles_avoided` | Regresos evitados a páginas del catálogo ya visitadas. Los enlaces de paginación y las redirecciones se registran por separado de las tarjetas. |
 | `errors` | Lista de incidencias con URL, motivo y estado HTTP cuando exista. Distinguir fallos recuperados de fallos definitivos. |
 | `catalogue_pages` | Lista de pares `file` y `catalogue_url` por página guardada. Los fallos sin captura se explican en `errors`. |
 | `count_note` | Explicación de cualquier diferencia frente a las 1.000 fichas anunciadas. Usar `null` si no hay diferencia. Si se desconoce la causa, describir la evidencia disponible. |
@@ -68,19 +71,33 @@ Antes de entregar una ejecución a M2, comprobar que el resumen indica `complete
 
 1. Colocar la portada en una cola. Mantener un conjunto de páginas ya visitadas y un registro independiente de fichas únicas. El primero evita ciclos de navegación y el segundo evita duplicar libros.
 2. Retirar la siguiente página de la cola y marcarla como visitada. Resolver los reintentos dentro de la misma visita. Validar el estado HTTP 200, el contenido HTML y la estructura de catálogo antes de guardar los bytes.
-3. Leer los enlaces de `article.product_pod h3 a[href]` en orden. Resolver cada ruta respecto a la página que la contiene. Pasar el dominio a minúsculas, retirar el fragmento y conservar las mayúsculas de la ruta, las barras finales y los parámetros significativos.
-4. Aceptar solo fichas del dominio exacto `books.toscrape.com` dentro del catálogo. Excluir imágenes, categorías, subdominios, enlaces externos y esquemas ajenos a HTTP o HTTPS. Comprobar cada destino antes de solicitarlo, incluidas las redirecciones.
-5. Si la ficha es nueva, registrar los cuatro campos. Si ya aparece en el registro, incrementar el contador de duplicados.
+3. Recorrer las tarjetas `article.product_pod` en orden. Incrementar `raw_urls` una vez por tarjeta y examinar su primer `h3 a`. Ante un enlace inválido, incrementar solo `invalid_links` como clasificación, registrar la página y la posición de la tarjeta en `errors` y pasar a la siguiente. Resolver las rutas relativas respecto a la página actual. Pasar el dominio a minúsculas, retirar el fragmento y conservar la ruta, las barras finales y los parámetros significativos.
+4. Aceptar solo fichas del dominio exacto `books.toscrape.com` dentro del catálogo. Si el destino es una imagen, categoría, subdominio, enlace externo o usa un esquema ajeno a HTTP o HTTPS, incrementar `out_of_scope` y pasar a la siguiente tarjeta. Validar también cada destino de navegación antes de solicitarlo, incluidas las redirecciones.
+5. Si la ficha es nueva, registrar los cuatro campos e incrementar `unique_urls`. Si ya aparece en el registro, incrementar únicamente `duplicates_discarded`.
 6. Examinar `li.next a[href]`. Resolver su destino respecto a la página actual y encolarlo solo si pertenece a la paginación del catálogo y no está en la cola ni entre los visitados. Contrastar la ausencia de enlace con `li.current`.
 7. Al vaciarse la cola, confirmar que se llegó a la última página mediante `li.current` y la ausencia de `next`. Si el indicador falta o es contradictorio, registrar la incertidumbre y clasificar el recorrido como parcial. Una petición recuperada por reintento no impide un cierre completo.
-8. Comprobar que los enlaces de ficha admitidos equivalen a las fichas únicas más los duplicados. Los enlaces crudos también incluyen candidatos rechazados. Los enlaces de navegación quedan fuera de `raw_urls`. Comprobar que el número de filas de datos coincide con `unique_urls` y publicar el resultado correspondiente.
+8. Verificar en ejecuciones completas y parciales que `raw_urls == unique_urls + duplicates_discarded + out_of_scope + invalid_links`. Cada tarjeta pertenece a una sola categoría. Las incidencias de navegación van a `errors` y, si hay un ciclo, a `cycles_avoided`. El número de filas de datos del manifiesto debe coincidir con `unique_urls`.
+
+Ejemplo de control con seis tarjetas: tres fichas únicas, una repetida, una externa y una sin `href` dan `6 = 3 + 1 + 1 + 1`. Un enlace «siguiente» externo adicional impide completar el recorrido, pero no altera estos cinco contadores.
+
+### Umbrales de parada
+
+M1 aplica los mismos límites que M2. Evaluarlos antes de esperar o emitir otra solicitud. Al activarse uno, registrar el motivo en `errors`, detener la ejecución y aplicar la política de salida `partial`.
+
+| Condición | Acción |
+|---|---|
+| `Retry-After` superior a 60 segundos | Detenerse sin dormir ni reintentar. Interpretar segundos o fecha HTTP. Si indica exactamente 60 segundos y cabe otro intento, esperar al menos 60 segundos. |
+| Tres respuestas HTTP 429 consecutivas | Detenerse en la tercera, aunque quede un reintento. Reiniciar el contador al recibir otro código HTTP. |
+| Cinco errores de conexión consecutivos | Contar `requests.ConnectionError` en toda la ejecución, excluyendo `ConnectTimeout`, y reiniciar al recibir cualquier respuesta HTTP. Detenerse en el quinto error. |
+
+El límite por página sigue siendo de cuatro intentos en total. En una paginación lineal, si una página falla cuatro veces y no hay otra pendiente, M1 termina como `partial` sin emitir una quinta solicitud. El umbral global de cinco se comprueba de forma aislada.
 
 ### Tratamiento de errores
 
 | Caso | Resultado esperado |
 |---|---|
 | HTTP 404, contenido no HTML o página vacía | Registrar la causa sin reintentar ni aceptar el contenido como catálogo válido. |
-| HTTP 429, 500, 503, tiempo agotado o conexión interrumpida | Hasta tres reintentos adicionales con esperas de 2, 4 y 8 segundos. Respetar un `Retry-After` mayor y detenerse ante limitaciones persistentes. |
+| HTTP 429, 500, 503, tiempo agotado o conexión interrumpida | Hasta tres reintentos adicionales con esperas de 2, 4 y 8 segundos. Aplicar primero los umbrales de parada y, si procede reintentar, respetar la mayor espera entre la pausa mínima, la espera creciente y `Retry-After`. |
 | Tarjeta sin enlace válido | Registrar la incidencia y continuar con las demás tarjetas. |
 | Ciclo, siguiente fuera de alcance, paginación ausente antes del final o estructura inesperada | Evitar nuevas solicitudes a destinos rechazados y señalar recorrido incompleto. |
 | Fallo de escritura | Informar la ruta y el error. No presentar el resultado como una captura completa. |
@@ -112,6 +129,7 @@ Ejemplo de resumen esperado con el reloj fijo de la prueba:
   "raw_urls": 4,
   "unique_urls": 3,
   "duplicates_discarded": 1,
+  "invalid_links": 0,
   "out_of_scope": 0,
   "cycles_avoided": 0,
   "errors": [],
@@ -137,6 +155,7 @@ Si la segunda página devuelve un 404 y ya existe un manifiesto completo, el res
   "raw_urls": 2,
   "unique_urls": 2,
   "duplicates_discarded": 0,
+  "invalid_links": 0,
   "out_of_scope": 0,
   "cycles_avoided": 0,
   "errors": [
@@ -164,6 +183,10 @@ Chicaiza implementará pruebas con pytest. Murillo aportará casos propios con r
 | Fallo definitivo | Simular un 404 y, por separado, un PDF con estado 200 | Una petición por caso, error registrado y ninguna página inválida guardada. |
 | Fallo transitorio | Simular tres respuestas 503 y luego 200 | Cuatro solicitudes y esperas de 2, 4 y 8 segundos. Solo se guarda la respuesta válida. |
 | Limitación de solicitudes | Simular 429 con `Retry-After: 10` | Espera de al menos diez segundos antes del siguiente intento o detención documentada. |
+| Límite de espera | Simular el primer 429 con 60 y 61 segundos, tanto en segundos como en fecha HTTP con reloj fijo | Con 60 se espera antes de reintentar. Con 61 se genera un parcial sin espera ni otra petición. |
+| Secuencia de 429 | Simular tres 429 seguidos y, en otra ejecución, 429, 503, 429 y 200 | El primer caso se detiene en la tercera respuesta. En el segundo, el 503 reinicia el contador y se alcanza el 200. |
+| Fallos de conexión | Probar el contador global con cuatro y cinco errores, una respuesta intermedia y un `ConnectTimeout`. Simular además una página sin respuesta. | El contador se activa en el quinto error, se reinicia con respuesta HTTP y excluye el timeout. La página aislada agota cuatro intentos y termina como parcial. |
+| Clasificación de tarjetas | Usar el ejemplo de seis tarjetas y repetir con enlace ausente, vacío o solo con fragmento. Añadir un enlace de paginación externo. | Se conserva `6 = 3 + 1 + 1 + 1` en cada variante. Se escriben tres filas y la incidencia de navegación se registra aparte. |
 | Error de disco | Simular un directorio sin permisos | Se identifica la ruta afectada y se evita publicar un resultado incompleto como definitivo. |
 | Captura y trazabilidad | Usar HTML con acentos y comprobar los archivos después de un reintento | Los bytes coinciden exactamente y los nombres 001 y 002 apuntan a las URL correctas en el JSON. |
 | Fin confirmado con otro total | Simular dos páginas completas con tres fichas únicas | Estado `complete`, `urls.csv` y explicación en `count_note`. El recuento distinto no provoca un falso fallo. |
