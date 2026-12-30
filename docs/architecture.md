@@ -64,13 +64,89 @@ Se compararon los HTML originales con el DOM generado por Microsoft Edge al abri
 
 La comprobación cubre las cinco fichas indicadas. Para reproducirla en vivo, abrir cada enlace, consultar el código fuente y comparar los campos con la pestaña Elementos de las herramientas de desarrollo. Registrar cualquier diferencia antes de cerrar la exploración conjunta.
 
+## Acceso y descarga · Murillo
+
+Esta sección documenta las políticas de acceso, adquisición, manejo de errores, almacenamiento y cobertura aplicables al futuro módulo M2 (y en lo común de acceso y pausas, también a M1). Todavía no se implementa código ni se ejecuta la descarga del catálogo.
+
+### Convenciones acordadas para M1 y M2
+
+Se registran los acuerdos preliminares confirmados por ambos integrantes:
+
+- `doc_id` derivado del SHA-256 de la URL normalizada.
+- Manifiesto de entrada en `data/processed/urls.csv`.
+- Archivos CSV codificados en UTF-8 y separados por coma.
+- Fechas en formato ISO 8601 en UTC, con `discovered_at` como nombre del campo de descubrimiento en `urls.csv`.
+- URLs absolutas y normalizadas; ante duplicados se conserva la primera aparición.
+- HTML del catálogo en `data/raw/catalogue/` y fichas individuales en `data/raw/books/` con nombre `{doc_id}.html`.
+- Espera mínima de 1 segundo entre solicitudes, timeout de 15 segundos y máximo de 3 reintentos.
+
+Los parámetros adicionales no explícitos en esa lista (espera exponencial exacta, `User-Agent`, ruta de `crawl_log.csv`, nombres de estados de `status` y escritura atómica) se plantean aquí como **propuestas operativas** para confirmar en la especificación formal de M2 antes de implementar.
+
+### Política de acceso al sitio web
+
+- **Inspección de `robots.txt`:** se consultó independientemente `https://books.toscrape.com/robots.txt` mediante `curl.exe -i` el 30 de diciembre de 2026 (`03:24:31 GMT`).
+- **Respuesta obtenida e interpretación:** el servidor (`nginx/1.21.6`) devolvió `HTTP/1.1 404 Not Found` con `Content-Type: text/html` y `Content-Length: 153` (coincidente con la comprobación previa de Chicaiza). La ausencia de `robots.txt` significa que el sitio no publica directivas de exclusión `Disallow`/`Crawl-delay`, pero **no** habilita descargas agresivas ni masivas; siguen vigentes las reglas del curso y del enunciado.
+- **Indicaciones del sitio y dominio permitido:** *Books to Scrape* es una librería de demostración (*Sandbox* en el `<title>` de sus fichas) destinada a practicar scraping. El único host permitido es `https://books.toscrape.com/`. Todo enlace hacia otro dominio o subdominio queda excluido.
+- **Frecuencia y restricciones de navegación:** mínimo 1 segundo entre solicitudes consecutivas del equipo al mismo host (o una pausa mayor si el servidor o el profesor lo indican). Solo se recorren páginas del catálogo (M1) y fichas individuales listadas en `urls.csv` (M2). No se descargan imágenes (solo se registra su URL en M3/M4), no se recorren páginas de categorías innecesarias y no se utiliza automatización de navegador.
+- **Prevención de sobrecarga del servidor:** realizar una única captura compartida del corpus (verificada mediante SHA-256), trabajar todos los experimentos posteriores sobre copias locales y evitar ejecuciones paralelas desde ambos equipos contra el sitio remoto. Como referencia, solo las pausas de 1 segundo suman ~16,7 minutos para 1.000 fichas en M2 (999 intervalos) y ~17,5 minutos considerando también las 50 páginas del catálogo en M1.
+
+### Política de solicitudes HTTP
+
+- **Solicitudes secuenciales:** un solo hilo y una sola petición en curso a la vez mediante sesión HTTP reutilizable (`requests.Session`). Sin paralelismo ni descargas simultáneas entre Chicaiza y Murillo.
+- **Pausa mínima:** esperar al menos 1 segundo tras cada solicitud saliente (incluidos reintentos). Si el encabezado `Retry-After` exige más tiempo, prevalece el valor mayor.
+- **Timeout:** 15 segundos por solicitud (acordado). Se propone evaluar en la especificación de M2 si se usa un límite global (`15`) o separado para conexión y lectura (por ejemplo `(5, 15)`).
+- **Reintentos limitados y espera creciente:** máximo de 3 reintentos (acordado) **únicamente para errores transitorios** (`HTTP 429`, `500`, `503`, y opcionalmente `502`/`504`, timeout y errores de conexión). Se propone interpretar el límite como 3 reintentos posteriores al intento inicial (hasta 4 intentos totales), aplicando espera exponencial creciente (propuesta: `2 s`, `4 s` y `8 s`). No se reintentan `HTTP 404` ni respuestas que no sean HTML.
+- **Respeto de `Retry-After`:** cuando el servidor incluya `Retry-After` (en segundos o fecha HTTP-date), esperar al menos ese intervalo antes de reintentar. Si el valor supera un umbral razonable (por definir en la especificación de M2) o aparecen respuestas `429` consecutivas, detener la ejecución y registrar el motivo; no intentar eludir bloqueos.
+- **Coordinación entre integrantes:** acordar horario antes de lanzar M1 o M2 contra el servidor remoto y compartir la misma captura local con su manifiesto y log. Se propone enviar un `User-Agent` identificativo del proyecto académico (por ejemplo, `WebScrapping_IR-academic/1.0`).
+
+### Manejo de errores
+
+En ningún caso M2 guardará páginas de error como fichas válidas ni detendrá todo el lote por un fallo puntual (salvo señales de bloqueo o errores graves de escritura/entorno).
+
+| Situación | Reintentable | Acción en M2 | Registro en `crawl_log.csv` |
+|---|---|---|---|
+| `HTTP 200` (con HTML válido) | No | Validar `Content-Type` HTML, cuerpo no vacío y escritura en `data/raw/books/{doc_id}.html`. | Estado de éxito, `http_status=200`, `bytes`, `html_path`, `sha256` y `error` vacío. |
+| `HTTP 404` | No | No guardar el cuerpo como libro válido; registrar y continuar con la siguiente URL. | Estado de fallo, `http_status=404`, `html_path` y `sha256` vacíos, detalle en `error`. |
+| `HTTP 429` | Sí (hasta 3) | Respetar `Retry-After` si existe; si no, espera creciente. Si persiste o se repite en varias URLs seguidas, detener o reducir la descarga. | Si falla tras agotar intentos, estado de fallo, `http_status=429`, causa en `error`. |
+| `HTTP 500` | Sí (hasta 3) | Tratar como error transitorio del servidor; aplicar espera creciente y respetar `Retry-After` si aparece. No guardar el cuerpo como libro. | Estado de fallo, `http_status=500`, detalle en `error` si persiste. |
+| `HTTP 503` | Sí (hasta 3) | Tratar como indisponibilidad temporal; respetar `Retry-After` cuando venga en la respuesta y aplicar espera creciente. | Estado de fallo, `http_status=503`, detalle en `error` si persiste. |
+| Timeout (> 15 s) | Sí (hasta 3) | Reintentar con espera creciente sin guardar archivo parcial. | Estado de fallo, `http_status` vacío (sin respuesta HTTP completa), detalle en `error`. |
+| Error de conexión (DNS, socket, TLS) | Sí (hasta 3) | Reintentar con espera creciente; si falla de forma reiterada por pérdida de red, detener para reanudar luego. | Estado de fallo, `http_status` vacío, excepción resumida en `error`. |
+| Contenido no HTML | No | Comprobar `Content-Type` (esperado `text/html` o `application/xhtml+xml`). Si llega PDF, imagen, JSON u otro tipo, descartar sin guardar ni reintentar. | Estado de fallo, `http_status` real (p. ej. `200`), `html_path` y `sha256` vacíos, motivo en `error`. |
+| Fallo de escritura en disco | No | Eliminar cualquier archivo temporal incompleto y no marcar la ficha como válida. Ante falta de espacio o permisos, abortar la ejecución para evitar perder registros. | Estado de fallo, `http_status` recibido si aplica, `html_path` y `sha256` vacíos, detalle de E/S en `error`. |
+
+La comprobación del `404` de `robots.txt` confirma por qué no basta revisar `Content-Type`: esa página de error también responde con `Content-Type: text/html`. M2 debe validar **primero** `HTTP 200` y **después** el tipo de contenido.
+
+### Estrategia de almacenamiento
+
+- **Conservación de bytes originales:** guardar directamente `resp.content` en modo binario (`"wb"`), sin recodificar el texto ni reformatear el HTML. En las inspecciones de *Books to Scrape* se observó que el servidor envía `Content-Type: text/html` sin `charset` (por lo que `requests` infiere `ISO-8859-1`), mientras que fichas como *Soumission* declaran `<meta http-equiv="content-type" content="text/html; charset=UTF-8" />`. Conservar los bytes evita *mojibake* (`£`, `nôtre`, `s’engage`, `…`, `’`) y permite que M3/M4 lean siempre desde la fuente original.
+- **Organización de directorios:** las páginas del catálogo generadas por M1 se almacenarán en `data/raw/catalogue/` y las fichas individuales adquiridas por M2 en `data/raw/books/`. Ambos directorios permanecen fuera de los experimentos remotos una vez hecha la captura.
+- **Asociación mediante `doc_id`:** cada ficha se nombra `{doc_id}.html` (SHA-256 de la URL normalizada, propuesta: 64 caracteres hexadecimales en minúsculas). Esto evita nombres duplicados, caracteres inválidos en Windows (como `:`) y acoplamiento al UPC (`book_id`) o al título.
+- **Validación de archivos descargados:** antes de aceptar una ficha como válida, comprobar `http_status == 200`, `Content-Type` HTML, tamaño mayor que 0 bytes y escritura completada sin errores. Se propone escribir primero a un archivo temporal (p. ej. `.tmp`) y renombrar atómicamente a `{doc_id}.html`.
+- **Integridad mediante SHA-256:** tras guardar (o validar) los bytes del HTML, calcular su hash SHA-256 y registrarlo en la columna `sha256` de `crawl_log.csv` (distinto del `doc_id`, que se calcula sobre la URL). Al compartir la captura o reanudar, comparar `sha256` y tamaño en bytes detecta archivos corruptos o truncados.
+- **Reanudación y prevención de duplicados:** al iniciar, M2 leerá el manifiesto `urls.csv` (descartando o informando cualquier `doc_id` repetido) y el estado previo de `crawl_log.csv` (ruta propuesta: `data/processed/crawl_log.csv`). Si un `doc_id` ya figura con descarga exitosa, su archivo existe en `data/raw/books/{doc_id}.html`, tiene tamaño > 0 y su SHA-256 coincide con el log, se omite la solicitud de red salvo que se solicite explícitamente actualizar. Si el archivo falta o el hash no coincide, se vuelve a descargar.
+- **Registro de éxitos y fallos:** `crawl_log.csv` conservará tanto las descargas exitosas como los intentos fallidos (sin borrar los errores) para auditar la adquisición y reproducir la cobertura. El detalle de columnas se documenta en el [diccionario de datos](data_dictionary.md).
+
+### Cobertura de adquisición
+
+Para evaluar qué proporción del manifiesto logró obtenerse con éxito se empleará:
+
+$$\text{Cobertura} = \frac{\text{fichas válidas adquiridas}}{\text{URLs únicas descubiertas}}$$
+
+- **Numerador:** cantidad de `doc_id` únicos de `urls.csv` que cuentan con registro de descarga válida en `crawl_log.csv` y archivo existente e íntegro en `data/raw/books/{doc_id}.html`.
+- **Denominador:** total de URLs únicas descubiertas por M1 en `data/processed/urls.csv` (si el denominador es `0`, la métrica no está definida y debe reportarse el error de manifiesto vacío).
+- **Importancia:** permite detectar pérdidas silenciosas antes de ejecutar M3, M4, M6 y M8. Una cobertura baja puede sesgar el corpus (p. ej., dejando fuera ciertas categorías o páginas finales) y distorsionar las comparaciones de extracción y recuperación.
+- **Cómo interpretar los resultados:**
+  - **Cobertura = 1,00 (100 %):** todas las URLs del manifiesto cuentan con HTML válido e íntegro; aún debe contrastarse el denominador frente a las 1.000 fichas anunciadas por el sitio para confirmar que M1 recorrió las 50 páginas.
+  - **Cobertura < 1,00:** existen fichas faltantes por `404`, `429`, `5xx`, timeouts, respuestas no HTML o fallos de escritura. Deben desglosarse las causas usando `crawl_log.csv`, reintentar los errores transitorios en una nueva pasada reanudable y documentar el impacto sobre las conclusiones si alguna ficha resulta irrecuperable.
+
 ## Pendientes de la orden 0
 
 ### Murillo · Acceso y descarga
 
-- [ ] Documentar las indicaciones del sitio y el resultado de consultar `robots.txt`.
-- [ ] Proponer la política de solicitudes, pausas, tiempos de espera, reintentos y tratamiento de estados HTTP.
-- [ ] Describir cómo M2 verificará, almacenará y reanudará las descargas, y cómo calculará la cobertura.
+- [x] Documentar las indicaciones del sitio y el resultado de consultar `robots.txt`.
+- [x] Proponer la política de solicitudes, pausas, tiempos de espera, reintentos y tratamiento de estados HTTP.
+- [x] Describir cómo M2 verificará, almacenará y reanudará las descargas, y cómo calculará la cobertura.
 
 ### Chicaiza y Murillo · Revisión conjunta
 
