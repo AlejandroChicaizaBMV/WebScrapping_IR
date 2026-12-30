@@ -62,7 +62,9 @@ El HTML recibido es el documento que devuelve el servidor. El DOM es el árbol d
 
 Se compararon los HTML originales con el DOM generado por Microsoft Edge al abrir las cinco copias locales sin recursos externos. Coincidieron el título, la categoría, el UPC, la descripción, el importe con su símbolo monetario, la clase de valoración, la disponibilidad, las reseñas y la ruta de la imagen. Los [selectores de las fichas](data_dictionary.md#selectores-de-las-fichas) permiten localizar estos datos en el HTML recibido sin ejecutar JavaScript.
 
-La comprobación local cubre las cinco fichas indicadas. En la [revisión del PR #2](https://github.com/AlejandroChicaizaBMV/WebScrapping_IR/pull/2#pullrequestreview-6555020457), Murillo verificó además los selectores en *In Her Wake* y comparó el código fuente de *Soumission* con el DOM en vivo en la pestaña Elementos. Coincidieron la estructura de la descripción y los campos principales. Queda por registrar la comprobación en vivo de Chicaiza.
+En la [revisión del PR #2](https://github.com/AlejandroChicaizaBMV/WebScrapping_IR/pull/2#pullrequestreview-6555020457), Murillo verificó además los selectores en *In Her Wake* y comparó el código fuente de *Soumission* con el DOM en vivo en la pestaña Elementos. Coincidieron la estructura de la descripción y los campos principales.
+
+El 30 de diciembre de 2026 se repitió la comparación desde el equipo de Chicaiza mediante una inspección automatizada de las cinco fichas en línea. Los diez atributos coincidieron en cada página entre la respuesta HTTP y el DOM tras la carga con JavaScript habilitado. Para estas fichas se puede extraer la información directamente del HTML. El [registro de la comprobación](review_log.md#contraste-del-dom-en-vivo) detalla el procedimiento y sus límites. El navegador se usó solo para la inspección inicial.
 
 ## Acceso y descarga · Murillo
 
@@ -150,10 +152,9 @@ $$\text{Cobertura} = \frac{\text{fichas válidas adquiridas}}{\text{URLs únicas
 
 ### Chicaiza y Murillo · Revisión conjunta
 
-- [x] Documentar el contraste local de cinco fichas y la revisión independiente de Murillo con el DOM en vivo de *Soumission*.
+- [x] Documentar el contraste automatizado del DOM en vivo de cinco fichas desde el equipo de Chicaiza y la revisión manual de Murillo sobre *Soumission*.
 - [x] Registrar la política común de acceso secuencial, la pausa mínima, el tiempo de espera de referencia y el máximo de reintentos.
 - [x] Registrar el identificador, el formato del manifiesto y las rutas acordadas para el catálogo y las fichas.
-- [ ] Chicaiza debe registrar su contraste del código fuente con el DOM en vivo en el [registro de revisiones](review_log.md).
 - [ ] Confirmar juntos los detalles de normalización y representación del [contrato entre M1 y M2](data_dictionary.md#contrato-entre-m1-y-m2).
 
 ### Decisiones para las especificaciones

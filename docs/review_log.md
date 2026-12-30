@@ -21,6 +21,70 @@ El PR #4 se integró antes que el #3. La [ejecución sobre main en 5efd407](http
 - **PR #4.** El cambio se limitó a [tests.yml](../.github/workflows/tests.yml). La versión de Python de CI pasó de 3.14 a 3.11. Murillo informó de tres pruebas superadas en Python 3.11.9 tanto en el PR #3 como en el #4.
 - **Verificación local del cierre.** En un entorno temporal con Python 3.11.0 y las dependencias de `requirements.txt`, `python -m pytest -q` dio tres pruebas superadas. El entorno habitual de Chicaiza carecía de `pytest` al iniciar la comprobación. Esta ejecución posterior es independiente de las aprobaciones originales.
 
+### Contraste del DOM en vivo
+
+**30 de diciembre de 2026 · Equipo de Chicaiza · Comprobación automatizada con asistencia de Codex.** Se abrieron las [cinco fichas de la exploración](architecture.md#catálogo-frente-a-ficha-individual) directamente en Microsoft Edge 159.0.4402.78 mediante Playwright, instalado en una carpeta temporal. Se habilitó JavaScript y se permitieron documentos y scripts del sitio. Se bloquearon imágenes, estilos y recursos de terceros. Las solicitudes de red se realizaron en serie con una pausa mínima de 1,1 segundos. Los scripts comunes se reutilizaron desde memoria.
+
+En cada navegación se comparó el cuerpo de la respuesta HTTP decodificado en UTF-8 con el DOM serializado al finalizar la carga. Se aplicaron los [mismos selectores](data_dictionary.md#selectores-de-las-fichas) a ambas versiones. Se compararon título, categoría, UPC, símbolo monetario, importe, disponibilidad, reseñas, clase de valoración, atributo `src` y texto completo de la descripción. La longitud de la descripción se incluye como dato de control.
+
+| Ficha | HTTP | Clase de valoración | Caracteres de descripción | Campos coincidentes |
+|---|---:|---|---:|---:|
+| A Light in the Attic | 200 | Three | 1017 | 10/10 |
+| Tipping the Velvet | 200 | One | 1029 | 10/10 |
+| Soumission | 200 | One | 1093 | 10/10 |
+| Sharp Objects | 200 | Four | 1635 | 10/10 |
+| Sapiens | 200 | Five | 1945 | 10/10 |
+
+**Interpretación.** Los 50 valores comparados ya estaban en el HTML recibido. El resultado solo cubre estas cinco fichas y los recursos permitidos. Mide la coincidencia entre dos representaciones de la página, sin evaluar todavía la exactitud frente a anotaciones humanas.
+
+**Reproducción manual.** Abrir una ficha con las herramientas de desarrollo, recargar y comparar la respuesta del documento principal en Red con el árbol de Elementos. En *A Light in the Attic*, comprobar el UPC `a897fe39b1053632`, el precio con impuestos `£51.77`, la clase `Three` y las 22 unidades. Para la descripción usar el párrafo siguiente a `#product_description`. La comprobación automatizada queda diferenciada de una inspección personal de Chicaiza.
+
+### Justificaciones posteriores a la integración
+
+**30 de diciembre de 2026 · Revisión asistida desde el equipo de Chicaiza.** Las aprobaciones originales de los PR #1, #3 y #4 están enlazadas en la tabla inicial y tienen el cuerpo vacío. Las comprobaciones siguientes se hicieron sobre los cambios ya integrados. No se atribuyen a la fecha de aprobación ni se publicaron como comentarios en GitHub.
+
+#### PR #1 · Pruebas locales y CI
+
+**Criterio.** La preparación debe permitir ejecutar pruebas sin acceso al sitio ni a una API de modelos y facilitar la revisión cruzada.
+
+**Evidencia.** Se inspeccionó el cambio de `986a8b4` y se comprobó que las pruebas, `pytest.ini` y las dependencias siguen iguales en `0b5b548`. La plantilla solicita instrucciones, resultados y comprobaciones del revisor. El flujo se activa al abrir PR hacia `main` y al publicar en esa rama, con permisos de lectura del contenido. En un entorno temporal de Python 3.11.0, `python -B -m pytest -q -p no:cacheprovider` pasó las tres pruebas originales.
+
+Se ejecutaron dos casos adicionales en una copia temporal de las fixtures, separados de la suite original. Ambos pasaron. Para repetirlos, copiar `tests/conftest.py` y `tests/fixtures/` a una carpeta temporal, crear allí un archivo `test_review.py` con el siguiente contenido y ejecutar pytest en esa carpeta.
+
+```python
+def test_http_error(fake_http_response):
+    response = fake_http_response(status_code=404, text="No disponible")
+    assert response.status_code == 404 and response.text == "No disponible"
+
+
+def test_upc(sample_book_html, fake_llm_response):
+    upc = fake_llm_response["book_id"]
+    assert isinstance(upc, str) and upc.startswith("000")
+    assert "UPC: " + upc in sample_book_html
+```
+
+**Conclusión.** La infraestructura permite simular también un error HTTP y conservar los ceros iniciales del UPC. Estos casos comprueban las fixtures. El tratamiento de errores por parte del descargador se probará cuando exista M2.
+
+#### PR #3 · Acceso al sitio y registro de descargas
+
+**Criterio.** La política debe respetar el ritmo de acceso, distinguir fallos de descargas válidas y conservar la relación con el manifiesto de M1.
+
+**Evidencia.** El cambio `185d821` afecta únicamente a la arquitectura y al diccionario. Se contrastaron la pausa mínima de un segundo, los reintentos limitados, el respeto de `Retry-After`, la conservación de bytes y la cobertura por documentos únicos con la sección 7 del enunciado. Para reproducir la revisión de datos, leer el bloque CSV de `git show 185d821:docs/data_dictionary.md` con `csv.DictReader` y comprobar lo siguiente.
+
+- Las cuatro filas tienen las once columnas requeridas. Solo el éxito contiene tamaño, ruta y huella del HTML. Su ruta coincide con `data/raw/books/{doc_id}.html`.
+- Los casos 404, espera agotada y PDF con estado 200 incluyen un error y dejan vacíos los campos del archivo. La espera agotada deja también vacíos el código HTTP y la URL final.
+- El ejemplo de PDF explica por qué el estado 200 resulta insuficiente para aceptar una descarga. Las huellas ficticias ilustran la forma del registro y no acreditan integridad de archivos reales.
+
+**Conclusión.** El documento permite distinguir los cuatro escenarios. Durante el cierre se corrigió la interpretación de `timeout=15` como límite global. Siguen abiertos el historial de intentos y los demás [acuerdos operativos de M2](data_dictionary.md#decisiones-para-la-especificación-de-m2). No se realizó una descarga masiva ni se evaluó código de M2.
+
+#### PR #4 · Versión de Python en CI
+
+**Criterio.** Alinear CI con Python 3.11 sin alterar la cobertura ni los permisos del flujo.
+
+**Evidencia.** `git diff b8baab7^ b8baab7` muestra un único cambio en `.github/workflows/tests.yml`, de Python 3.14 a 3.11. El [trabajo de CI del PR #4](https://github.com/AlejandroChicaizaBMV/WebScrapping_IR/actions/runs/52819604568/job/163501672932) completó correctamente la preparación del intérprete, la instalación de dependencias y pytest. La comprobación local independiente con Python 3.11.0 pasó las tres pruebas y `pip check` confirmó que las dependencias instaladas eran compatibles.
+
+**Conclusión.** La versión configurada coincide con la del proyecto y se conservan los eventos, permisos y pruebas originales. La comprobación cubre las dependencias actuales.
+
 ### Uso de IA en la preparación
 
 | Integrante y tarea | Solicitud resumida | Decisión y comprobación |
@@ -29,12 +93,12 @@ El PR #4 se integró antes que el #3. La [ejecución sobre main en 5efd407](http
 | Chicaiza · Repositorio | Preparar la estructura, las dependencias y el entorno de Python 3.11. | Se fijó Python 3.11 explícitamente porque el lanzador elegía otra versión. Se verificaron las importaciones iniciales y las exclusiones de Git. |
 | Chicaiza · Exploración | Inspeccionar fichas, paginación y selectores, y documentar la salida de M1. | La comparación automatizada usó copias locales. Se distinguió esa evidencia de la comprobación en vivo de Murillo en el PR #2. |
 | Chicaiza · Cierre | Contrastar los PR y corregir contradicciones entre arquitectura y diccionario. | Se verificaron Git, las aprobaciones y las ejecuciones de GitHub Actions. Se retiraron las notas obsoletas sobre el algoritmo de identificación, la fecha y los duplicados. Se mantuvieron como propuestas los detalles aún abiertos de M2. |
+| Chicaiza · Comprobaciones posteriores | Comparar el DOM en vivo y fundamentar las revisiones de los PR #1, #3 y #4. | Codex automatizó la inspección y ejecutó los casos adicionales. Se contrastaron las respuestas HTTP, los cambios de Git, la CI y los ejemplos CSV. Se separaron estas comprobaciones de las aprobaciones originales. |
 | Murillo · Preparación | Pendiente de su resumen de las consultas a IA para la configuración, revisión y documentación. | Murillo debe indicar qué sugerencias aceptó o descartó, los errores detectados y cómo comprobó los resultados. |
 
 ### Evidencias pendientes
 
-- [ ] **Chicaiza.** Las aprobaciones de los PR #1, #3 y #4 no incluyen comentarios en el cuerpo de la revisión. Añadir criterios y evidencias propias que puedan justificarse, distinguiendo cualquier comprobación posterior.
-- [ ] **Chicaiza.** Registrar la ficha, los campos y el resultado de su comparación del código fuente con el DOM en vivo.
+- [ ] **Chicaiza.** Completar la inspección personal en las herramientas de desarrollo y anotar los resultados propios, diferenciándolos de la comprobación automatizada anterior.
 - [ ] **Murillo.** Completar su registro de uso de IA y enlazar las evidencias adicionales que tenga.
 - [ ] **Ambos.** Resolver los puntos abiertos de [acceso](architecture.md#decisiones-para-las-especificaciones) y del [contrato M1–M2](data_dictionary.md#contrato-entre-m1-y-m2) en sus especificaciones antes de implementar las decisiones afectadas.
 
