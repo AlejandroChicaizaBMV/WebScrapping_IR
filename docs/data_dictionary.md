@@ -6,13 +6,15 @@ La parte de Chicaiza cubre el descubrimiento de enlaces, la salida de M1 y los s
 
 | Elemento | Selector CSS | Lectura y supuesto | Riesgo si cambia la página |
 |---|---|---|---|
-| Tarjeta | `article.product_pod` | Una tarjeta por libro. | Un cambio de clase produciría un recuento inferior. |
-| Ficha | `article.product_pod h3 a[href]` | Leer `href` del enlace del encabezado. | Si el título pasa a otro nivel, podrían faltar enlaces aunque haya tarjetas. |
+| Tarjeta | `article.product_pod` | Cada tarjeta suma un candidato a `raw_urls`, incluso si carece de enlace. | Un cambio de clase produciría un recuento inferior. |
+| Ficha | Primer `h3 a` de cada tarjeta | Comprobar su `href` antes de resolver la dirección. | Si falta el enlace o su dirección es inválida, contabilizar la tarjeta en `invalid_links` según el [resumen de M1](specifications/M1-crawler.md#campos-del-resumen). |
 | Título de control | `article.product_pod h3 a[title]` | Leer `title` para contrastar el texto visible abreviado. | Si falta el atributo, conservar la URL válida. |
 | Página actual | `li.current` | Leer el texto, por ejemplo `Page 2 of 50`. | Un cambio de idioma podría invalidar la interpretación del contador. |
 | Página siguiente | `li.next a[href]` | Resolver `href` respecto a la página actual. | Si cambia la clase, el recorrido podría detenerse antes de la última página. |
 
 ## Manifiesto de M1
+
+En una ejecución incompleta, M1 guarda `data/processed/urls.partial.csv` con las mismas cuatro columnas y codificación. M2 solo consume automáticamente `data/processed/urls.csv`. Ambos CSV se escriben primero en un archivo temporal y se publican mediante sustitución atómica. El [resumen de M1](specifications/M1-crawler.md#campos-del-resumen) registra el estado, el archivo producido y si se conservó un manifiesto completo anterior.
 
 M1 entregará a M2 el archivo `data/processed/urls.csv`, codificado en UTF-8 sin BOM y separado por comas, según las [convenciones acordadas](architecture.md#convenciones-acordadas-para-m1-y-m2). Cada fila representa una ficha única descubierta en el catálogo. Los cuatro valores son obligatorios. El título y el UPC quedan fuera del manifiesto.
 

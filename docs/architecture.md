@@ -12,7 +12,7 @@ M3 procesará todas las fichas válidas y M4 trabajará sobre la muestra fija de
 
 | Módulo | Archivo en src | Entrada principal | Salida prevista |
 |---|---|---|---|
-| M1 | crawler.py | Catálogo | urls.csv |
+| [M1](specifications/M1-crawler.md) | crawler.py | Catálogo | HTML del catálogo, `crawl_summary.json` y `urls.csv` o `urls.partial.csv` según el resultado |
 | M2 | downloader.py | urls.csv | HTML y crawl_log.csv |
 | M3 | classical_scraper.py | HTML locales | books_classical.csv |
 | M4 | llm_scraper.py | HTML de la muestra | books_llm.csv, evidencias e inferencias |
@@ -22,6 +22,12 @@ M3 procesará todas las fichas válidas y M4 trabajará sobre la muestra fija de
 | M8 | evaluation.py | Rankings y juicios humanos | Precision@5 y NDCG@10 |
 
 ## Exploración del sitio · Chicaiza
+
+### Entrega de M1 a M2
+
+Las capturas de `data/raw/catalogue/` se numeran desde `page-001.html` para la portada según el orden de visita. El [resumen de M1](specifications/M1-crawler.md#campos-del-resumen) vincula cada nombre con su URL. M2 mantiene `data/raw/books/{doc_id}.html` para sus fichas.
+
+Un recorrido confirmado hasta el final produce `data/processed/urls.csv` aunque el total difiera de 1.000. Si el recorrido se interrumpe, M1 conserva el manifiesto anterior y genera `urls.partial.csv` para diagnóstico. Consultar `data/processed/crawl_summary.json` antes de entregar los datos a M2 para evitar confundir una captura anterior con la actual. El parcial queda fuera de la lectura automática.
 
 ### Catálogo y paginación
 
