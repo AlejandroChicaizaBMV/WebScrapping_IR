@@ -1,6 +1,6 @@
 # M1 · Descubrimiento de fichas del catálogo
 
-**Borrador para revisión conjunta.** Chicaiza desarrolla M1 y Murillo lo revisa. La interfaz de datos procede de la [arquitectura acordada](../architecture.md#convenciones-acordadas-para-m1-y-m2) y del [diccionario de datos](../data_dictionary.md#manifiesto-de-m1). Las decisiones nuevas de este borrador se indican al final.
+**Responsable: Chicaiza. Revisor: Murillo.** Esta revisión incorpora las precisiones de Murillo sobre la captura, el resumen y la entrega a M2. Se apoya en la [arquitectura acordada](../architecture.md#convenciones-acordadas-para-m1-y-m2) y el [diccionario de datos](../data_dictionary.md#manifiesto-de-m1).
 
 ## 1. Propósito y alcance
 
@@ -13,9 +13,14 @@ El sitio anuncia 50 páginas y 1.000 fichas. Esas cifras sirven para detectar di
 | Elemento | Tipo y ubicación | Regla |
 |---|---|---|
 | Entrada | URL inicial absoluta `https://books.toscrape.com/` | En pruebas, simular las respuestas de esa URL y de las páginas enlazadas. |
-| Captura del catálogo | Bytes HTML en `data/raw/catalogue/` | Conservar el contenido de cada página válida sin recodificarlo. |
-| Manifiesto | `data/processed/urls.csv` | CSV UTF-8 sin BOM, coma, cabecera y cuatro columnas obligatorias. Una fila por URL normalizada, en orden de descubrimiento. |
-| Resumen | Contadores enteros, estado y lista de incidencias | Informar páginas procesadas, enlaces de ficha válidos antes de deduplicar, fichas únicas, duplicados, enlaces rechazados y errores con URL y motivo. |
+| Captura del catálogo | `data/raw/catalogue/page-001.html`, `page-002.html`, … | Guardar los bytes originales de cada página válida (`resp.content`) sin recodificar. Numerar desde 1 por orden de visita, con tres dígitos como mínimo. La portada ocupa el 001 y los reintentos conservan su número. |
+| Manifiesto completo | `data/processed/urls.csv` | Única entrada automática de M2. Una fila por URL normalizada en orden de descubrimiento. |
+| Manifiesto parcial | `data/processed/urls.partial.csv` | Resultado de diagnóstico de un recorrido incompleto. M2 nunca lo usa como respaldo automático, aunque falte `urls.csv`. |
+| Resumen | `data/processed/crawl_summary.json` | JSON en UTF-8 sin BOM para identificar la salida de esta ejecución, explicar los recuentos y relacionar cada captura con su página. |
+
+La numeración solo se aplica al catálogo. Las fichas de M2 permanecen en `data/raw/books/{doc_id}.html`. Los dos manifiestos siguen RFC 4180, con codificación UTF-8 sin BOM, separador de coma y la misma cabecera. Si falla la portada, el parcial solo tendrá la cabecera cuando sea posible escribirlo.
+
+### Columnas de ambos manifiestos
 
 | Columna en orden | Tipo | Regla de construcción |
 |---|---|---|
@@ -25,6 +30,32 @@ El sitio anuncia 50 páginas y 1.000 fichas. Esas cifras sirven para detectar di
 | `discovered_at` | Fecha y hora ISO 8601 UTC | Instante de la primera detección, con sufijo `Z`. |
 
 Un duplicado posterior conserva intactos los cuatro campos originales. El UPC se obtiene en la extracción, cuando ya se dispone de la ficha.
+
+### Cómo decidir qué archivo publicar
+
+| Situación | Estado | Acción |
+|---|---|---|
+| Se llega al final confirmado y no quedan fallos de recorrido sin resolver. | `complete` | Publicar `urls.csv`, incluso si hay más o menos de 1.000 fichas. Explicar la diferencia en el resumen. |
+| Una página necesaria falla tras los reintentos, ocurre una excepción o el recorrido se detiene sin confirmar el final. | `partial` | Escribir `urls.partial.csv` y conservar intacto el `urls.csv` anterior, si existe. Registrar su coexistencia en el resumen. |
+
+Escribir el CSV en un archivo `.tmp` del mismo directorio, cerrar, verificar cabecera, filas y unicidad, y después sustituir atómicamente el destino elegido. Ante un fallo de escritura, preservar el último manifiesto válido, informar del error y evitar atribuir a esta ejecución un archivo que no se publicó. Si tampoco puede guardarse el resumen, informar por la salida de error.
+
+Antes de entregar una ejecución a M2, comprobar que el resumen indica `complete` y señala `data/processed/urls.csv`. Un archivo completo antiguo puede seguir en disco tras una ejecución parcial.
+
+### Campos del resumen
+
+| Campo | Tipo y significado |
+|---|---|
+| `status` | Texto, `complete` o `partial`. |
+| `started_at`, `finished_at` | Fechas de inicio y fin en UTC, ISO 8601 con sufijo `Z`. |
+| `output_manifest` | Ruta relativa del CSV publicado en esta ejecución. Usar `null` si no se logró publicar ninguno. |
+| `previous_complete_preserved` | Booleano. Verdadero cuando una ejecución parcial conserva un `urls.csv` anterior. |
+| `pages_visited`, `pages_failed` | Contadores de páginas distintas intentadas y, de ellas, las que finalmente fallaron. Cada página se cuenta una vez aunque haya reintentos. |
+| `raw_urls`, `unique_urls`, `duplicates_discarded` | Contadores de enlaces de ficha encontrados antes de filtrar, URL únicas admitidas y repeticiones válidas descartadas. |
+| `out_of_scope`, `cycles_avoided` | Cantidad de destinos excluidos por alcance y de regresos evitados a páginas de catálogo ya visitadas. |
+| `errors` | Lista de incidencias con URL, motivo y estado HTTP cuando exista. Distinguir fallos recuperados de fallos definitivos. |
+| `catalogue_pages` | Lista de pares `file` y `catalogue_url` por página guardada. Los fallos sin captura se explican en `errors`. |
+| `count_note` | Explicación de cualquier diferencia frente a las 1.000 fichas anunciadas. Usar `null` si no hay diferencia. Si se desconoce la causa, describir la evidencia disponible. |
 
 ## 3. Recorrido, restricciones y errores
 
@@ -41,7 +72,8 @@ Un duplicado posterior conserva intactos los cuatro campos originales. El UPC se
 4. Aceptar solo fichas del dominio exacto `books.toscrape.com` dentro del catálogo. Excluir imágenes, categorías, subdominios, enlaces externos y esquemas ajenos a HTTP o HTTPS. Comprobar cada destino antes de solicitarlo, incluidas las redirecciones.
 5. Si la ficha es nueva, registrar los cuatro campos. Si ya aparece en el registro, incrementar el contador de duplicados.
 6. Examinar `li.next a[href]`. Resolver su destino respecto a la página actual y encolarlo solo si pertenece a la paginación del catálogo y no está en la cola ni entre los visitados. Contrastar la ausencia de enlace con `li.current`.
-7. Terminar cuando se vacíe la cola. Comprobar que los enlaces válidos equivalen a las fichas únicas más los duplicados. Verificar que el número de filas de datos coincide con el de fichas únicas. Justificar cualquier desviación del catálogo anunciado.
+7. Al vaciarse la cola, confirmar que se llegó a la última página mediante `li.current` y la ausencia de `next`. Si el indicador falta o es contradictorio, registrar la incertidumbre y clasificar el recorrido como parcial. Una petición recuperada por reintento no impide un cierre completo.
+8. Comprobar que los enlaces de ficha admitidos equivalen a las fichas únicas más los duplicados. Los enlaces crudos también incluyen candidatos rechazados. Los enlaces de navegación quedan fuera de `raw_urls`. Comprobar que el número de filas de datos coincide con `unique_urls` y publicar el resultado correspondiente.
 
 ### Tratamiento de errores
 
@@ -66,6 +98,57 @@ Se han preparado dos páginas sintéticas con enlaces observados durante la expl
 
 El [CSV esperado](../../tests/fixtures/catalogue/expected_urls.csv) sirve para comparar la salida de M1 y como entrada simulada para M2. Murillo puede leer sus tres filas con las respuestas HTTP simuladas de su módulo sin esperar al rastreo real.
 
+Ejemplo de resumen esperado con el reloj fijo de la prueba:
+
+```json
+{
+  "status": "complete",
+  "started_at": "2026-12-30T18:00:00Z",
+  "finished_at": "2026-12-30T18:00:00Z",
+  "output_manifest": "data/processed/urls.csv",
+  "previous_complete_preserved": false,
+  "pages_visited": 2,
+  "pages_failed": 0,
+  "raw_urls": 4,
+  "unique_urls": 3,
+  "duplicates_discarded": 1,
+  "out_of_scope": 0,
+  "cycles_avoided": 0,
+  "errors": [],
+  "catalogue_pages": [
+    {"file": "page-001.html", "catalogue_url": "https://books.toscrape.com/"},
+    {"file": "page-002.html", "catalogue_url": "https://books.toscrape.com/catalogue/page-2.html"}
+  ],
+  "count_note": "Catálogo sintético de dos páginas y tres fichas únicas para pruebas locales."
+}
+```
+
+Si la segunda página devuelve un 404 y ya existe un manifiesto completo, el resumen esperado cambia de la siguiente forma. El parcial contiene solo las dos filas de la portada.
+
+```json
+{
+  "status": "partial",
+  "started_at": "2026-12-30T18:00:00Z",
+  "finished_at": "2026-12-30T18:00:00Z",
+  "output_manifest": "data/processed/urls.partial.csv",
+  "previous_complete_preserved": true,
+  "pages_visited": 2,
+  "pages_failed": 1,
+  "raw_urls": 2,
+  "unique_urls": 2,
+  "duplicates_discarded": 0,
+  "out_of_scope": 0,
+  "cycles_avoided": 0,
+  "errors": [
+    {"url": "https://books.toscrape.com/catalogue/page-2.html", "reason": "Not Found", "http_status": 404, "recovered": false}
+  ],
+  "catalogue_pages": [
+    {"file": "page-001.html", "catalogue_url": "https://books.toscrape.com/"}
+  ],
+  "count_note": "Solo se procesó la portada. El error 404 impidió llegar a la segunda y última página."
+}
+```
+
 ## 5. Criterios de aceptación y pruebas
 
 Chicaiza implementará pruebas con pytest. Murillo aportará casos propios con resultados esperados y autoría identificable. Simular la red, el reloj y las esperas para que las pruebas no contacten el sitio.
@@ -82,11 +165,10 @@ Chicaiza implementará pruebas con pytest. Murillo aportará casos propios con r
 | Fallo transitorio | Simular tres respuestas 503 y luego 200 | Cuatro solicitudes y esperas de 2, 4 y 8 segundos. Solo se guarda la respuesta válida. |
 | Limitación de solicitudes | Simular 429 con `Retry-After: 10` | Espera de al menos diez segundos antes del siguiente intento o detención documentada. |
 | Error de disco | Simular un directorio sin permisos | Se identifica la ruta afectada y se evita publicar un resultado incompleto como definitivo. |
+| Captura y trazabilidad | Usar HTML con acentos y comprobar los archivos después de un reintento | Los bytes coinciden exactamente y los nombres 001 y 002 apuntan a las URL correctas en el JSON. |
+| Fin confirmado con otro total | Simular dos páginas completas con tres fichas únicas | Estado `complete`, `urls.csv` y explicación en `count_note`. El recuento distinto no provoca un falso fallo. |
+| Parcial y manifiesto anterior | Agotar reintentos de la página 2 con un `urls.csv` anterior y repetir sin él | Se publica solo el parcial de cuatro columnas. El CSV anterior conserva sus bytes, si existía. El resumen refleja ambas situaciones y M2 no recibe el parcial por defecto. |
+| Interrupción al escribir | Forzar una excepción después de escribir parte del `.tmp` y antes de sustituir el destino | El CSV previo permanece íntegro. El resumen no atribuye a la ejecución un manifiesto que no pudo publicar. |
+| Captura del resumen | Leer el JSON de los ejemplos completo y parcial | Validar tipos, fechas, codificación sin BOM, rutas, contadores, errores y correspondencia de los archivos guardados. |
 
 Para la ejecución real, conservar las páginas, el manifiesto y el resumen. Verificar que el recorrido llega a la última página, que todas las URL están dentro del alcance y que no hay filas repetidas ni campos vacíos. Documentar las diferencias frente a las 1.000 fichas anunciadas, aunque el recorrido finalice sin errores HTTP.
-
-## Propuestas para revisar con Murillo
-
-- Nombrar los HTML del catálogo por orden de visita, por ejemplo `page-001.html`, y relacionar cada archivo con su URL en el resumen. Estos nombres locales no determinan los enlaces a visitar.
-- Guardar el resumen en `data/processed/crawl_summary.json`. Si el recorrido queda incompleto, conservar el diagnóstico y un `urls.partial.csv` separado, sin sustituir un manifiesto válido ni entregarlo automáticamente a M2.
-- Usar el ejemplo de tres filas para probar la lectura de M2. Una vez acordada la especificación, enlazarla al Issue de M1 asignado a Chicaiza antes de implementar en `feature/crawler`.

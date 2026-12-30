@@ -14,6 +14,8 @@ La parte de Chicaiza cubre el descubrimiento de enlaces, la salida de M1 y los s
 
 ## Manifiesto de M1
 
+En una ejecución incompleta, M1 guarda `data/processed/urls.partial.csv` con las mismas cuatro columnas y codificación. M2 solo consume automáticamente `data/processed/urls.csv`. Ambos CSV se escriben primero en un archivo temporal y se publican mediante sustitución atómica. El [resumen de M1](specifications/M1-crawler.md#campos-del-resumen) registra el estado, el archivo producido y si se conservó un manifiesto completo anterior.
+
 M1 entregará a M2 el archivo `data/processed/urls.csv`, codificado en UTF-8 sin BOM y separado por comas, según las [convenciones acordadas](architecture.md#convenciones-acordadas-para-m1-y-m2). Cada fila representa una ficha única descubierta en el catálogo. Los cuatro valores son obligatorios. El título y el UPC quedan fuera del manifiesto.
 
 | Columna | Tipo | Origen y validación | Ejemplo o estado |

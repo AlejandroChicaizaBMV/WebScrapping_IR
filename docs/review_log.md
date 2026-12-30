@@ -116,10 +116,10 @@ Al iniciar cada módulo, registrar el Issue, el PR, la revisión argumentada, la
 
 | Módulo | Responsable | Revisor | Issue | PR y revisión | Pruebas y resultados | Commit integrado |
 |---|---|---|---|---|---|---|
-| [M1](specifications/M1-crawler.md) | Chicaiza | Murillo | Pendiente de creación | Borrador para revisión conjunta | Se comprobó el ejemplo local de dos páginas, cuatro enlaces, tres fichas únicas y un duplicado. La implementación sigue pendiente. | Pendiente |
+| [M1](specifications/M1-crawler.md) | Chicaiza | Murillo | Pendiente de creación | Murillo aceptó las tres propuestas con precisiones incorporadas en la especificación. PR de implementación pendiente. | Se comprobó el ejemplo local de dos páginas, cuatro enlaces, tres fichas únicas y un duplicado. La implementación sigue pendiente. | Pendiente |
 
 ## Uso de IA por módulo
 
 | Etapa | Solicitud resumida | Sugerencias y decisiones | Verificación y errores |
 |---|---|---|---|
-| M1 · Especificación | Preparar el descubrimiento de URL y un ejemplo para M2. | Se propusieron nombres locales para las páginas, un resumen JSON y un manifiesto parcial separado. Pendientes de revisión conjunta. | Se contrastaron los enlaces relativos de las dos páginas sintéticas con el CSV esperado y se recalcularon los tres identificadores con .NET. No se realizó un rastreo real. |
+| M1 · Especificación | Preparar el descubrimiento de URL y un ejemplo para M2. | Se aceptaron la numeración local, el resumen JSON y el manifiesto parcial. Murillo precisó la numeración desde la portada, la trazabilidad de archivos y la separación entre fin del recorrido y recuento anunciado. | Se contrastaron los enlaces relativos de las dos páginas sintéticas con el CSV esperado y se recalcularon los tres identificadores con .NET. No se realizó un rastreo real. |
