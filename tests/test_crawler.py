@@ -2,12 +2,19 @@
 
 import csv
 from datetime import datetime, timedelta
+from email.utils import format_datetime
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import Mock, call
 
 import pytest
+import requests
 from bs4 import BeautifulSoup
 
-from crawler import Catalogue, document_id, is_book_url, next_catalogue_url, normalize_url
+from crawler import (
+    Catalogue, CatalogueClient, FetchError, document_id, is_book_url,
+    next_catalogue_url, normalize_url,
+)
 
 
 HOME = "https://books.toscrape.com/"
@@ -141,3 +148,199 @@ def test_unreliable_pagination_raises_error(label, next_link, reason):
 def test_page_without_cards_is_not_a_valid_catalogue():
     with pytest.raises(ValueError, match="tarjetas"):
         Catalogue().collect_books(BeautifulSoup("<html></html>", "html.parser"), HOME, NOW)
+
+
+# HTTP: Session.get es un doble de prueba. Las respuestas sí usan la clase de Requests.
+def response(status=200, *, url=HOME, body=None, mime="text/html", location=None, retry=None):
+    result = requests.Response()
+    result.url = url
+    result.status_code = status
+    if mime is not None:
+        result.headers["Content-Type"] = mime
+    if location is not None:
+        result.headers["Location"] = location
+    if retry is not None:
+        result.headers["Retry-After"] = retry
+    result.raw = BytesIO((FIXTURES / "index.html").read_bytes() if body is None else body)
+    return result
+
+
+@pytest.fixture
+def client():
+    return CatalogueClient(Mock(spec=requests.Session), sleep=Mock(), now=lambda: NOW)
+
+
+def test_http_two_pages_with_real_parser(client):
+    first = (FIXTURES / "index.html").read_bytes()
+    second = (FIXTURES / "page-2.html").read_bytes()
+    client.session.get.side_effect = [
+        response(body=first, mime="TEXT/HTML; charset=UTF-8"),
+        response(url=PAGE_2, body=second),
+    ]
+    catalogue = Catalogue()
+    page = client.fetch(HOME)
+    assert page.content == first
+    catalogue.collect_books(page.soup, page.url, NOW)
+    page = client.fetch(next_catalogue_url(page.soup, page.url))
+    assert page.content == second
+    catalogue.collect_books(page.soup, page.url, NOW)
+    assert next_catalogue_url(page.soup, page.url) is None
+    assert len(catalogue.rows) == 3
+    assert client.errors == []
+    client.sleep.assert_called_once_with(1)
+    for request, url in zip(client.session.get.call_args_list, [HOME, PAGE_2], strict=True):
+        assert request == call(url, headers={"User-Agent": "WebScrapping_IR-academic/1.0"},
+                               timeout=(5, 15), allow_redirects=False, stream=True)
+
+
+@pytest.mark.parametrize("url", [BOOK, "https://example.org/", "ftp://books.toscrape.com/", "/"])
+def test_http_rejects_non_catalogue_before_request(client, url):
+    with pytest.raises(FetchError):
+        client.fetch(url)
+    client.session.get.assert_not_called()
+
+
+@pytest.mark.parametrize("options, reason", [
+    ({"status": 404}, "404"),
+    ({"mime": "application/pdf"}, "no HTML"),
+    ({"mime": None}, "no HTML"),
+    ({"body": b"   "}, "vacía"),
+    ({"body": b"<h1>Something went wrong</h1>"}, "tarjetas"),
+])
+def test_http_permanent_error(client, options, reason):
+    client.session.get.return_value = response(**options)
+    with pytest.raises(FetchError, match=reason):
+        client.fetch(HOME)
+    assert client.session.get.call_count == 1
+    client.sleep.assert_not_called()
+    assert not client.errors[0]["recovered"]
+
+
+@pytest.mark.parametrize("code", [500, 503])
+def test_http_recovers_after_three_retries(client, code):
+    client.session.get.side_effect = [response(code) for _ in range(3)] + [response()]
+    assert client.fetch(HOME).url == HOME
+    assert client.sleep.call_args_list == [call(2), call(4), call(8)]
+    assert len(client.errors) == 3
+    assert all(e["recovered"] and e["http_status"] == code for e in client.errors)
+
+
+@pytest.mark.parametrize("exception", [requests.ConnectTimeout, requests.ReadTimeout,
+                                       requests.ConnectionError, requests.exceptions.ChunkedEncodingError])
+def test_http_stops_after_four_attempts(client, exception):
+    client.session.get.side_effect = exception()
+    with pytest.raises(FetchError):
+        client.fetch(HOME)
+    assert client.session.get.call_count == len(client.errors) == 4
+    assert client.sleep.call_args_list == [call(2), call(4), call(8)]
+    assert client.connection_errors == (4 if exception is requests.ConnectionError else 0)
+
+
+def test_http_global_connection_limit(client):
+    client.connection_errors = 4  # Estado aislado, el límite de una página es cuatro.
+    client.session.get.side_effect = requests.ConnectionError()
+    with pytest.raises(FetchError, match="Cinco errores"):
+        client.fetch(HOME)
+    assert client.session.get.call_count == 1
+    client.sleep.assert_not_called()
+
+
+def test_http_response_resets_connection_counter(client):
+    client.session.get.side_effect = [requests.ConnectionError(), response()]
+    client.fetch(HOME)
+    assert client.connection_errors == 0
+
+
+def test_http_429_stops_before_fourth_attempt(client):
+    client.session.get.side_effect = [response(429) for _ in range(3)]
+    with pytest.raises(FetchError, match="Tres respuestas"):
+        client.fetch(HOME)
+    with pytest.raises(FetchError, match="detenida"):
+        client.fetch(PAGE_2)
+    assert client.session.get.call_count == 3
+    assert client.sleep.call_args_list == [call(2), call(4)]
+
+
+def test_http_503_resets_429_counter(client):
+    client.session.get.side_effect = [response(n) for n in (429, 503, 429, 200)]
+    client.fetch(HOME)
+    assert client.consecutive_429 == 0
+
+
+@pytest.mark.parametrize("seconds", [10, 60, 61])
+@pytest.mark.parametrize("as_date", [False, True])
+def test_http_retry_after_limits(client, seconds, as_date):
+    header = format_datetime(NOW + timedelta(seconds=seconds)) if as_date else str(seconds)
+    client.session.get.side_effect = [response(429, retry=header), response()]
+    if seconds > 60:
+        with pytest.raises(FetchError, match="Retry-After"):
+            client.fetch(HOME)
+        client.sleep.assert_not_called()
+        assert client.session.get.call_count == 1
+    else:
+        client.fetch(HOME)
+        client.sleep.assert_called_once_with(seconds)
+
+
+@pytest.mark.parametrize("header", ["bad date", "-1", "0", "1", format_datetime(NOW - timedelta(days=1))])
+def test_http_retry_after_cannot_shorten_backoff(client, header):
+    client.session.get.side_effect = [response(503, retry=header), response()]
+    client.fetch(HOME)
+    client.sleep.assert_called_once_with(2)
+
+
+@pytest.mark.parametrize("location", [None, HOME, BOOK, "https://other.example/", "//evil.example/"])
+def test_http_rejected_redirect_is_never_requested(client, location):
+    client.session.get.return_value = response(302, location=location)
+    with pytest.raises(FetchError):
+        client.fetch(HOME)
+    assert client.session.get.call_count == 1
+    client.sleep.assert_not_called()
+
+
+def test_http_relative_redirect_and_pause(client):
+    client.session.get.side_effect = [
+        response(301, location="catalogue/page-2.html"),
+        response(url=PAGE_2),
+    ]
+    assert client.fetch(HOME).url == PAGE_2
+    assert client.session.get.call_args.args == (PAGE_2,)
+    client.sleep.assert_called_once_with(1)
+
+
+def test_http_redirect_limit(client):
+    client.session.get.side_effect = [
+        response(302, location=f"/catalogue/page-{i}.html") for i in range(2, 8)
+    ]
+    with pytest.raises(FetchError, match="Límite"):
+        client.fetch(HOME)
+    assert client.session.get.call_count == 6  # Petición original y cinco saltos.
+
+
+def test_http_requests_session_does_not_follow_external_redirect():
+    # Se ejecuta la lógica real de Session.get, sin permitir transporte de red.
+    with requests.Session() as session:
+        session.trust_env = False
+        adapter = Mock(spec=requests.adapters.HTTPAdapter)
+        session.mount("https://", adapter)
+        session.mount("http://", adapter)
+        redirect = response(302, location="https://example.org/other")
+        redirect.request = requests.Request("GET", HOME).prepare()
+        adapter.send.side_effect = [redirect]
+        with pytest.raises(FetchError, match="Redirección"):
+            CatalogueClient(session, sleep=Mock()).fetch(HOME)
+        adapter.send.assert_called_once()
+        request = adapter.send.call_args.args[0]
+        assert request.url == HOME
+        assert request.headers["User-Agent"] == "WebScrapping_IR-academic/1.0"
+
+
+def test_http_recovered_events_are_scoped_to_their_page(client):
+    client.session.get.side_effect = [
+        response(503), response(), response(404, url=PAGE_2),
+    ]
+    client.fetch(HOME)
+    with pytest.raises(FetchError, match="404"):
+        client.fetch(PAGE_2)
+    assert [(e["url"], e["recovered"]) for e in client.errors] == [(HOME, True), (PAGE_2, False)]
+    assert client.sleep.call_args_list == [call(2), call(1)]

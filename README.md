@@ -57,7 +57,25 @@ Seguir [el ejemplo en las pruebas](tests/test_crawler.py) junto con [las funcion
 4. `next_catalogue_url` lee el enlace de avance y el indicador de página. Devuelve `None` al llegar al final confirmado. Una interrupción prematura genera un error.
 5. La prueba compara las filas en memoria con [el manifiesto esperado](tests/fixtures/catalogue/expected_urls.csv). Deben aparecer tres libros únicos entre cuatro tarjetas. El CSV de referencia no se sobrescribe.
 
-Estas pruebas trabajan sin red. La descarga HTTP, el recorrido automático y la publicación de los archivos de salida se desarrollarán en las siguientes etapas de M1.
+### M1 · Obtención de páginas por HTTP
+
+Ejecutar los casos de HTTP sin conectar al servidor ni esperar reintentos reales:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -v tests/test_crawler.py -k test_http_
+```
+
+El ejemplo `test_http_two_pages_with_real_parser` muestra cómo conectar las respuestas simuladas con el análisis de tarjetas. El recorrido automático y la publicación de los archivos siguen pendientes.
+
+| Componente | Decisión y prueba |
+|---|---|
+| `is_catalogue_url` | Restringe las solicitudes a la portada y al catálogo. Las pruebas rechazan fichas y dominios externos antes de enviar la petición. |
+| `CatalogueClient._request` | Aplica la pausa entre solicitudes, el identificador del proyecto y los tiempos de conexión y lectura. Un reloj y una espera sustituibles permiten verificar los límites sin dormir. |
+| `retry_after_seconds` y `_check_limits` | Interpretan segundos o fechas HTTP y aplican los límites. Las pruebas comparan 60 y 61 segundos, tres respuestas 429 y cinco errores de conexión. |
+| `CatalogueClient.fetch` | Valida cada salto antes de seguirlo, con un máximo de cinco redirecciones y tres reintentos adicionales por página. Las pruebas distinguen errores recuperados de fallos definitivos. |
+| `parse_catalogue` | Verifica el tipo de contenido, los bytes y la presencia de tarjetas. Devuelve un `CataloguePage` con URL final, bytes y árbol HTML. Se prueban también PDF, cuerpo vacío y páginas sin tarjetas. |
+
+Usar una sola instancia de `CatalogueClient` durante el recorrido para conservar pausas y contadores. El código que abre la sesión debe cerrarla mediante `with requests.Session() as session`. Si se lanza `FetchError`, detener el recorrido y utilizar `client.errors` para el diagnóstico parcial. Antes de una ejecución real, coordinar el horario con el responsable de M2.
 
 ## Inicio del desarrollo
 
