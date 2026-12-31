@@ -3,6 +3,7 @@
 import hashlib
 import re
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from bs4 import BeautifulSoup
 
 
 ALLOWED_HOST = "books.toscrape.com"
+HOME_URL = f"https://{ALLOWED_HOST}/"
 USER_AGENT = "WebScrapping_IR-academic/1.0"
 TIMEOUT = (5, 15)
 BACKOFF = (2, 4, 8)
@@ -109,8 +111,8 @@ class Catalogue:
                 }
 
 
-def next_catalogue_url(page: BeautifulSoup, catalogue_url: str) -> str | None:
-    """Devuelve la página siguiente o None solo si se confirma el final."""
+def page_position(page: BeautifulSoup) -> tuple[int, int]:
+    """Lee el indicador del sitio sin deducir números de los enlaces."""
     current = page.select_one("li.current")
     label = current.get_text(" ", strip=True) if current else ""
     match = re.fullmatch(r"Page\s+(\d+)\s+of\s+(\d+)", label)
@@ -119,21 +121,38 @@ def next_catalogue_url(page: BeautifulSoup, catalogue_url: str) -> str | None:
     number, total = map(int, match.groups())
     if not 1 <= number <= total:
         raise ValueError("Numeración de página contradictoria")
+    return number, total
+
+
+class PaginationCycle(ValueError):
+    """La paginación conduce a una página que ya se procesó."""
+
+
+def next_catalogue_url(
+    page: BeautifulSoup,
+    catalogue_url: str,
+    *,
+    visited: set[str] | None = None,
+    position: tuple[int, int] | None = None,
+) -> str | None:
+    """Devuelve la página siguiente o None solo si se confirma el final."""
+    number, total = position or page_position(page)
 
     following = page.select_one("li.next")
     if following is None:
         if number == total:
             return None
         raise ValueError("Fin prematuro del catálogo")
-    if number == total:
-        raise ValueError("La última página contiene un enlace siguiente")
-
     anchor = following.select_one("a")
     url = normalize_url(catalogue_url, anchor.get("href") if anchor else None)
     if url is None:
         raise ValueError("Enlace de paginación inválido")
     if not is_catalogue_url(url):
         raise ValueError("Paginación fuera del catálogo")
+    if visited is not None and url in visited:
+        raise PaginationCycle(f"Ciclo de paginación hacia {url}")
+    if number == total:
+        raise ValueError("La última página contiene un enlace siguiente")
     return url
 
 
@@ -165,6 +184,10 @@ def retry_after_seconds(value: str | None, now: datetime) -> float:
 
 class FetchError(Exception):
     """La página requerida no pudo obtenerse. El recorrido debe quedar parcial."""
+
+
+class RedirectCycle(FetchError):
+    """Se evitó volver a solicitar una URL por redirección."""
 
 
 @dataclass(frozen=True)
@@ -229,7 +252,7 @@ class CatalogueClient:
         if self.consecutive_429 >= 3:
             raise FetchError("Tres respuestas HTTP 429 consecutivas")
 
-    def fetch(self, url: str) -> CataloguePage:
+    def fetch(self, url: str, *, visited: set[str] | None = None) -> CataloguePage:
         """Obtiene una página o registra el fallo y detiene la adquisición."""
         if self._stopped:
             raise FetchError("Adquisición detenida tras un fallo anterior")
@@ -259,11 +282,13 @@ class CatalogueClient:
                         target = normalize_url(url, response.headers.get("Location"))
                         if not target or not is_catalogue_url(target):
                             raise FetchError("Redirección inválida o fuera del catálogo")
-                        if target in redirects:
-                            raise FetchError("Ciclo de redirecciones")
+                        if target in redirects or (visited is not None and target in visited):
+                            raise RedirectCycle("Ciclo de redirecciones")
                         if len(redirects) > MAX_REDIRECTS:
                             raise FetchError("Límite de redirecciones excedido")
                         redirects.add(target)
+                        if visited is not None:
+                            visited.add(target)
                         url = target
                         delay = retry_after
                         continue
@@ -291,8 +316,11 @@ class CatalogueClient:
                 reason = type(exc).__name__
                 fatal = True
             except FetchError as exc:
-                reason = str(exc)
-                fatal = True
+                self.errors.append({
+                    "url": url, "reason": str(exc), "http_status": status, "recovered": False,
+                })
+                self._stopped = True
+                raise
 
             self.errors.append({
                 "url": url, "reason": reason, "http_status": status, "recovered": False,
@@ -302,3 +330,98 @@ class CatalogueClient:
                 raise FetchError(reason)
             delay = max(BACKOFF[retries], retry_after)
             retries += 1
+
+
+@dataclass
+class CrawlResult:
+    """Resultado en memoria. Los HTML mantienen el orden de visita."""
+
+    started_at: datetime
+    finished_at: datetime | None = None
+    status: str = "partial"
+    catalogue: Catalogue = field(default_factory=Catalogue)
+    pages: dict[str, bytes] = field(default_factory=dict)
+    pages_visited: int = 0
+    pages_failed: int = 0
+    cycles_avoided: int = 0
+
+    @property
+    def unique_urls(self) -> int:
+        return len(self.catalogue.rows)
+
+    @property
+    def count_note(self) -> str | None:
+        """El recuento anunciado es una referencia, no una condición de parada."""
+        if self.unique_urls == 1000:
+            return None
+        return (
+            f"Se identificaron {self.unique_urls} fichas únicas frente a las 1000 anunciadas. "
+            f"Páginas obtenidas: {len(self.pages)}. Duplicados: {self.catalogue.duplicates_discarded}. "
+            f"Enlaces inválidos: {self.catalogue.invalid_links}. "
+            f"Fuera del alcance: {self.catalogue.out_of_scope}. Estado: {self.status}."
+        )
+
+
+def crawl_catalogue(client: CatalogueClient) -> CrawlResult:
+    """Recorre los enlaces reales desde la portada sin solicitar las fichas."""
+    result = CrawlResult(started_at=client.now())
+    catalogue = result.catalogue
+    pending = deque([HOME_URL])
+    visited: set[str] = set()
+    expected_total = None
+
+    while pending:
+        url = pending.popleft()
+        visited.add(url)
+        result.pages_visited += 1
+
+        # Los saltos HTTP y los reintentos pertenecen a una sola visita lógica.
+        first_error = len(client.errors)
+        try:
+            page = client.fetch(url, visited=visited)
+        except FetchError as exc:
+            result.pages_failed += 1
+            if isinstance(exc, RedirectCycle):
+                result.cycles_avoided += 1
+            if len(client.errors) == first_error:
+                catalogue.errors.append({"url": url, "reason": str(exc), "recovered": False})
+            break
+        finally:
+            catalogue.errors.extend(client.errors[first_error:])
+
+        # Conservar las fichas obtenidas aunque falle el enlace a la próxima página.
+        visited.add(page.url)
+        result.pages[page.url] = page.content
+        catalogue.collect_books(page.soup, page.url, client.now())
+        try:
+            number, total = page_position(page.soup)
+            if expected_total is None:
+                expected_total = total
+            if number != result.pages_visited or total != expected_total:
+                raise ValueError(
+                    f"Paginación inconsistente: se esperaba {result.pages_visited} de "
+                    f"{expected_total} y se recibió {number} de {total}"
+                )
+            following = next_catalogue_url(
+                page.soup, page.url, visited=visited, position=(number, total)
+            )
+        except ValueError as exc:
+            if isinstance(exc, PaginationCycle):
+                result.cycles_avoided += 1
+            catalogue.errors.append({"url": page.url, "reason": str(exc), "recovered": False})
+            break
+
+        if following is None:
+            result.status = "complete"
+            break
+        if following not in pending:
+            pending.append(following)
+
+    classified = (
+        result.unique_urls + catalogue.duplicates_discarded
+        + catalogue.invalid_links + catalogue.out_of_scope
+    )
+    if classified != catalogue.raw_urls:
+        raise RuntimeError("Los contadores de tarjetas no coinciden")
+    result.finished_at = client.now()
+    return result

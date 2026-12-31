@@ -65,7 +65,7 @@ Ejecutar los casos de HTTP sin conectar al servidor ni esperar reintentos reales
 .\.venv\Scripts\python.exe -m pytest -v tests/test_crawler.py -k test_http_
 ```
 
-El ejemplo `test_http_two_pages_with_real_parser` muestra cómo conectar las respuestas simuladas con el análisis de tarjetas. El recorrido automático y la publicación de los archivos siguen pendientes.
+El ejemplo `test_http_two_pages_with_real_parser` muestra cómo conectar las respuestas simuladas con el análisis de tarjetas.
 
 | Componente | Decisión y prueba |
 |---|---|
@@ -75,7 +75,28 @@ El ejemplo `test_http_two_pages_with_real_parser` muestra cómo conectar las res
 | `CatalogueClient.fetch` | Valida cada salto antes de seguirlo, con un máximo de cinco redirecciones y tres reintentos adicionales por página. Las pruebas distinguen errores recuperados de fallos definitivos. |
 | `parse_catalogue` | Verifica el tipo de contenido, los bytes y la presencia de tarjetas. Devuelve un `CataloguePage` con URL final, bytes y árbol HTML. Se prueban también PDF, cuerpo vacío y páginas sin tarjetas. |
 
-Usar una sola instancia de `CatalogueClient` durante el recorrido para conservar pausas y contadores. El código que abre la sesión debe cerrarla mediante `with requests.Session() as session`. Si se lanza `FetchError`, detener el recorrido y utilizar `client.errors` para el diagnóstico parcial. Antes de una ejecución real, coordinar el horario con el responsable de M2.
+Usar una sola instancia de `CatalogueClient` durante el recorrido para conservar pausas y contadores. El código que abre la sesión debe cerrarla mediante `with requests.Session() as session`. Antes de una ejecución real, coordinar el horario con el responsable de M2.
+
+### M1 · Recorrido automático en memoria
+
+Ejecutar las pruebas de recorrido con respuestas HTTP simuladas desde la raíz del proyecto:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -v tests/test_crawler.py -k test_crawl_
+```
+
+En [`crawl_catalogue(client)`](src/crawler.py), la cola `pending` comienza con la portada. Cada vuelta del bucle extrae una dirección y marca su visita en `visited`. El cliente comprueba las redirecciones contra ese mismo conjunto. El contador de páginas avanza una vez por visita, aunque la adquisición necesite varios intentos HTTP.
+
+El recorrido conserva los bytes y clasifica las tarjetas antes de examinar el siguiente enlace. Así, un fallo de navegación posterior permite recuperar las fichas de la página actual. Se comprueba que el indicador de página avance de uno en uno y que el total anunciado se mantenga. Las URL se obtienen del HTML.
+
+El resultado `CrawlResult` contiene `pages` (URL final y bytes en orden de visita), `catalogue.rows` (filas del manifiesto), `catalogue.errors` (incidencias y recuperaciones) y los contadores del recorrido. El estado inicial es `partial`. Solo cambia a `complete` al confirmar el final del catálogo. El resultado se conserva en memoria hasta implementar la escritura de HTML, CSV y JSON.
+
+| Comprobación local | Resultado esperado |
+|---|---|
+| Dos páginas con una ficha repetida | Dos visitas y tres filas idénticas a `expected_urls.csv`. |
+| Error 404 en la segunda página | Estado parcial, una página fallida y dos filas de la portada. |
+| Retorno a la portada por enlace o redirección | Se detecta el ciclo antes de repetir la petición. |
+| 50 páginas sintéticas | 50 solicitudes simuladas, 49 pausas simuladas y 1.000 identificadores únicos. |
 
 ## Inicio del desarrollo
 

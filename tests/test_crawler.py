@@ -12,7 +12,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from crawler import (
-    Catalogue, CatalogueClient, FetchError, document_id, is_book_url,
+    Catalogue, CatalogueClient, FetchError, crawl_catalogue, document_id, is_book_url,
     next_catalogue_url, normalize_url,
 )
 
@@ -344,3 +344,169 @@ def test_http_recovered_events_are_scoped_to_their_page(client):
         client.fetch(PAGE_2)
     assert [(e["url"], e["recovered"]) for e in client.errors] == [(HOME, True), (PAGE_2, False)]
     assert client.sleep.call_args_list == [call(2), call(1)]
+
+
+# Recorrido completo con red simulada y el analizador real de M1.
+FIRST = (FIXTURES / "index.html").read_bytes()
+SECOND = (FIXTURES / "page-2.html").read_bytes()
+
+
+def test_crawl_complete_matches_manifest_and_keeps_original_bytes(client):
+    client.session.get.side_effect = [response(), response(url=PAGE_2, body=SECOND)]
+    result = crawl_catalogue(client)
+
+    assert [request.args[0] for request in client.session.get.call_args_list] == [HOME, PAGE_2]
+    assert result.status == "complete"
+    assert result.started_at == result.finished_at == NOW
+    assert result.pages_visited == 2
+    assert result.pages_failed == result.cycles_avoided == 0
+    assert list(result.pages.items()) == [(HOME, FIRST), (PAGE_2, SECOND)]
+    assert result.catalogue.raw_urls == 4
+    assert result.unique_urls == 3
+    assert result.catalogue.duplicates_discarded == 1
+    assert result.catalogue.errors == []
+    assert "3 fichas" in result.count_note
+    with (FIXTURES / "expected_urls.csv").open(encoding="utf-8", newline="") as file:
+        assert list(result.catalogue.rows.values()) == list(csv.DictReader(file))
+
+
+@pytest.mark.parametrize("target", ["/", "/#top", "page-2.html#top"])
+def test_crawl_stops_pagination_cycle_before_new_request(client, target):
+    link = f'<li class="next"><a href="{target}">next</a></li>'.encode()
+    cyclic = SECOND.replace(b"</ul>", link + b"</ul>")
+    client.session.get.side_effect = [response(), response(url=PAGE_2, body=cyclic)]
+    result = crawl_catalogue(client)
+    assert result.status == "partial"
+    assert result.cycles_avoided == 1
+    assert result.pages_visited == client.session.get.call_count == 2
+    assert result.unique_urls == 3
+    assert "Ciclo" in result.catalogue.errors[-1]["reason"]
+
+
+def test_crawl_stops_redirect_to_visited_page(client):
+    client.session.get.side_effect = [response(), response(302, url=PAGE_2, location="/")]
+    result = crawl_catalogue(client)
+    assert result.status == "partial"
+    assert client.session.get.call_count == 2
+    assert result.cycles_avoided == result.pages_failed == 1
+    assert result.unique_urls == 2
+    assert len(result.catalogue.errors) == 1
+
+
+def test_crawl_retries_do_not_count_as_new_visits(client):
+    client.session.get.side_effect = [
+        response(503), response(), response(url=PAGE_2, body=SECOND),
+    ]
+    result = crawl_catalogue(client)
+    assert result.status == "complete"
+    assert result.pages_visited == 2
+    assert result.pages_failed == 0
+    assert client.session.get.call_count == 3
+    assert result.catalogue.errors == [
+        {"url": HOME, "reason": "HTTP 503", "http_status": 503, "recovered": True}
+    ]
+
+
+def test_crawl_failed_home_is_partial_and_empty(client):
+    client.session.get.return_value = response(404)
+    result = crawl_catalogue(client)
+    assert result.status == "partial"
+    assert result.pages_visited == result.pages_failed == 1
+    assert result.unique_urls == 0
+    assert result.pages == {}
+    assert result.catalogue.errors[0]["http_status"] == 404
+
+
+@pytest.mark.parametrize("code, attempts", [(404, 1), (429, 3), (503, 4)])
+def test_crawl_keeps_previous_page_on_http_failure(client, code, attempts):
+    client.session.get.side_effect = [response()] + [
+        response(code, url=PAGE_2) for _ in range(attempts)
+    ]
+    result = crawl_catalogue(client)
+    assert result.status == "partial"
+    assert result.pages_visited == 2
+    assert result.pages_failed == 1
+    assert result.pages == {HOME: FIRST}
+    assert result.unique_urls == result.catalogue.raw_urls == 2
+    assert len(result.catalogue.errors) == attempts
+    assert client.session.get.call_count == attempts + 1
+
+
+@pytest.mark.parametrize("next_tag", [
+    b"",
+    b'<li class="next"><a href="https://example.org/">next</a></li>',
+    b'<li class="next"><a href="catalogue/category/books/">next</a></li>',
+])
+def test_crawl_cannot_finish_early_or_leave_scope(client, next_tag):
+    link = b'<li class="next"><a href="catalogue/page-2.html">next</a></li>'
+    client.session.get.return_value = response(body=FIRST.replace(link, next_tag))
+    result = crawl_catalogue(client)
+    assert result.status == "partial"
+    assert result.unique_urls == 2
+    assert result.catalogue.out_of_scope == 0
+    assert result.catalogue.errors
+    assert client.session.get.call_count == 1
+
+
+@pytest.mark.parametrize("indicator", [b"Page 3 of 3", b"Page 1 of 2", b"Page 2 of 5"])
+def test_crawl_detects_inconsistent_page_sequence(client, indicator):
+    changed = SECOND.replace(b"Page 2 of 2", indicator)
+    client.session.get.side_effect = [response(), response(url=PAGE_2, body=changed)]
+    result = crawl_catalogue(client)
+    assert result.status == "partial"
+    assert "inconsistente" in result.catalogue.errors[-1]["reason"]
+
+
+def test_crawl_follows_discovered_url_instead_of_generating_it(client):
+    target = PAGE_2 + "?lang=ES"
+    first = FIRST.replace(b'page-2.html"', b'page-2.html?lang=ES#top"')
+    client.session.get.side_effect = [response(body=first), response(url=target, body=SECOND)]
+    result = crawl_catalogue(client)
+    assert result.status == "complete"
+    assert client.session.get.call_args.args == (target,)
+    assert list(result.catalogue.rows.values())[-1]["catalogue_url"] == target
+
+
+def test_crawl_uses_redirected_url_as_base(client):
+    index = HOME + "catalogue/index.html"
+    # En /catalogue/ los enlaces relativos ya no necesitan el prefijo catalogue/.
+    first = FIRST.replace(b'href="catalogue/', b'href="')
+    client.session.get.side_effect = [
+        response(302, location=index),
+        response(url=index, body=first),
+        response(url=PAGE_2, body=SECOND),
+    ]
+    result = crawl_catalogue(client)
+    assert [req.args[0] for req in client.session.get.call_args_list] == [HOME, index, PAGE_2]
+    assert result.pages_visited == 2
+    assert list(result.pages) == [index, PAGE_2]
+    assert result.catalogue.rows[BOOK]["catalogue_url"] == index
+    assert result.unique_urls == 3
+    assert result.status == "complete"
+
+
+def test_crawl_simulated_fifty_pages(client):
+    # Solo el servidor simulado conoce las rutas de las siguientes páginas.
+    urls = [HOME] + [HOME + f"catalogue/page-{n}.html" for n in range(2, 51)]
+    replies = []
+    for number, url in enumerate(urls, start=1):
+        cards = "".join(
+            f'<article class="product_pod"><h3><a href="/catalogue/sample-{number}-{i}/index.html">'
+            f"Libro {number}-{i}</a></h3></article>"
+            for i in range(20)
+        )
+        pager = f'<li class="current">Page {number} of 50</li>'
+        if number < len(urls):
+            pager += f'<li class="next"><a href="{urls[number]}">next</a></li>'
+        replies.append(response(url=url, body=(cards + pager).encode()))
+    client.session.get.side_effect = replies
+
+    result = crawl_catalogue(client)
+    assert [req.args[0] for req in client.session.get.call_args_list] == urls
+    assert client.sleep.call_count == 49
+    assert result.status == "complete"
+    assert result.pages_visited == len(result.pages) == 50
+    assert result.unique_urls == result.catalogue.raw_urls == 1000
+    assert len({row["doc_id"] for row in result.catalogue.rows.values()}) == 1000
+    assert result.count_note is None
+    assert result.catalogue.errors == []
