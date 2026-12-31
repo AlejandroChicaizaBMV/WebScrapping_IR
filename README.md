@@ -31,13 +31,33 @@ En el editor, seleccionar `.venv\Scripts\python.exe` como intérprete. Los coman
 | Ruta | Contenido previsto |
 |---|---|
 | `docs/` | Arquitectura, diccionario de datos, especificaciones y registro de revisiones |
-| `src/` | Ocho módulos de Python, inicialmente vacíos |
+| `src/` | Ocho módulos de Python. M1 está en desarrollo |
 | `tests/fixtures/` | Ejemplos locales para pruebas independientes y de integración |
 | `data/raw/` | Captura original local, excluida de Git. En la entrega se incluirá la copia o su referencia con manifiesto y hashes |
 | `data/processed/` | Extracciones, corpus, rankings y métricas |
 | `data/gold_standard/` | Muestra y anotaciones humanas |
 | `notebooks/experiments.ipynb` | Notebook de resultados, aún sin experimentos |
-| `.github/workflows/` | Flujos de integración continua pendientes de configurar |
+| `.github/workflows/` | GitHub Actions ejecuta pytest con Python 3.11 en los PR hacia main y al actualizar main |
+
+## M1 · Primer recorrido con datos locales
+
+Desde la raíz del repositorio, ejecutar primero el ejemplo de dos páginas, después las pruebas de M1 y finalmente toda la suite.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -v tests/test_crawler.py::test_two_pages_match_expected_manifest
+.\.venv\Scripts\python.exe -m pytest -v tests/test_crawler.py
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+Seguir [el ejemplo en las pruebas](tests/test_crawler.py) junto con [las funciones de M1](src/crawler.py).
+
+1. En [la portada simulada](tests/fixtures/catalogue/index.html), localizar el enlace de *Soumission*. En [la segunda página](tests/fixtures/catalogue/page-2.html), el mismo libro aparece con otra ruta relativa y un fragmento.
+2. `normalize_url` resuelve ambas rutas desde su página de origen y elimina el fragmento. `is_book_url` comprueba el dominio y el patrón de ficha observado. Si el sitio cambia de estructura habrá que revisar ese patrón.
+3. `Catalogue.collect_books` agrega cada ficha una vez al diccionario `rows`. Para la primera aparición, `document_id` calcula la huella de la URL. Las fechas se convierten a UTC. Al repetir un libro se preservan la página y la hora originales.
+4. `next_catalogue_url` lee el enlace de avance y el indicador de página. Devuelve `None` al llegar al final confirmado. Una interrupción prematura genera un error.
+5. La prueba compara las filas en memoria con [el manifiesto esperado](tests/fixtures/catalogue/expected_urls.csv). Deben aparecer tres libros únicos entre cuatro tarjetas. El CSV de referencia no se sobrescribe.
+
+Estas pruebas trabajan sin red. La descarga HTTP, el recorrido automático y la publicación de los archivos de salida se desarrollarán en las siguientes etapas de M1.
 
 ## Inicio del desarrollo
 
