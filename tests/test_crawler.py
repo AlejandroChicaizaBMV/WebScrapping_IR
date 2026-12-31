@@ -101,6 +101,16 @@ def test_two_pages_match_expected_manifest():
     assert catalogue.errors == []
 
 
+@pytest.mark.parametrize("href", ["javascript:void(0)", "mailto:libros@example.org", "ftp://example.org/libro"])
+def test_excluded_scheme_is_out_of_scope(href):
+    card = f'<article class="product_pod"><h3><a href="{href}">Libro</a></h3></article>'
+    catalogue = Catalogue()
+    catalogue.collect_books(BeautifulSoup(card, "html.parser"), HOME, NOW)
+    assert catalogue.raw_urls == catalogue.out_of_scope == 1
+    assert catalogue.invalid_links == 0
+    assert not catalogue.rows and not catalogue.errors
+
+
 def test_duplicate_keeps_original_timestamp_and_page():
     catalogue = Catalogue()
     page = BeautifulSoup((FIXTURES / "index.html").read_bytes(), "html.parser")
@@ -296,6 +306,47 @@ def test_http_retry_after_cannot_shorten_backoff(client, header):
 def test_http_rejected_redirect_is_never_requested(client, location):
     client.session.get.return_value = response(302, location=location)
     with pytest.raises(FetchError):
+        client.fetch(HOME)
+    assert client.session.get.call_count == 1
+    client.sleep.assert_not_called()
+
+
+def test_http_retry_after_ignored_on_success(client):
+    client.session.get.return_value = response(200, retry="120")
+    assert client.fetch(HOME).url == HOME
+    assert not client.errors
+    client.sleep.assert_not_called()
+
+
+def test_http_retry_after_preserves_404(client):
+    client.session.get.return_value = response(404, retry="120")
+    with pytest.raises(FetchError, match="HTTP 404"):
+        client.fetch(HOME)
+    assert client.session.get.call_count == 1
+    client.sleep.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_http_retry_after_redirect_delay(client, status):
+    client.session.get.side_effect = [
+        response(status, location=PAGE_2, retry="10"), response(url=PAGE_2),
+    ]
+    assert client.fetch(HOME).url == PAGE_2
+    client.sleep.assert_called_once_with(10)
+
+
+@pytest.mark.parametrize("status", [302, 429, 500, 503])
+def test_http_retry_after_blocks_long_wait(client, status):
+    client.session.get.return_value = response(status, location=PAGE_2 if status == 302 else None, retry="120")
+    with pytest.raises(FetchError, match="Retry-After"):
+        client.fetch(HOME)
+    assert client.session.get.call_count == 1
+    client.sleep.assert_not_called()
+
+
+def test_http_retry_after_rejected_redirect_keeps_reason(client):
+    client.session.get.return_value = response(302, location="https://example.org/", retry="120")
+    with pytest.raises(FetchError, match="fuera del catálogo"):
         client.fetch(HOME)
     assert client.session.get.call_count == 1
     client.sleep.assert_not_called()

@@ -256,14 +256,19 @@ class CatalogueClient:
             stream=True,
         )
 
-    def _check_limits(self, status: int, retry_after: float) -> None:
-        """Evalúa los límites globales antes de esperar o volver a solicitar."""
+    def _check_limits(self, status: int) -> None:
+        """Actualiza los contadores con cada respuesta, incluidas las redirecciones."""
         self.connection_errors = 0
         self.consecutive_429 = self.consecutive_429 + 1 if status == 429 else 0
-        if retry_after > 60:
-            raise FetchError("Retry-After superior a 60 segundos")
         if self.consecutive_429 >= 3:
             raise FetchError("Tres respuestas HTTP 429 consecutivas")
+
+    def _retry_delay(self, response: requests.Response) -> float:
+        """Limita la espera de reintentos y redirecciones permitidas."""
+        delay = retry_after_seconds(response.headers.get("Retry-After"), self.now())
+        if delay > 60:
+            raise FetchError("Retry-After superior a 60 segundos")
+        return delay
 
     def fetch(self, url: str, *, visited: set[str] | None = None) -> CataloguePage:
         """Obtiene una página o registra el fallo y detiene la adquisición."""
@@ -288,8 +293,7 @@ class CatalogueClient:
             try:
                 with self._request(url, delay) as response:
                     status = response.status_code
-                    retry_after = retry_after_seconds(response.headers.get("Retry-After"), self.now())
-                    self._check_limits(status, retry_after)
+                    self._check_limits(status)
 
                     if status in {301, 302, 303, 307, 308}:
                         target = normalize_url(url, response.headers.get("Location"))
@@ -299,11 +303,11 @@ class CatalogueClient:
                             raise RedirectCycle("Ciclo de redirecciones")
                         if len(redirects) > MAX_REDIRECTS:
                             raise FetchError("Límite de redirecciones excedido")
+                        delay = self._retry_delay(response)
                         redirects.add(target)
                         if visited is not None:
                             visited.add(target)
                         url = target
-                        delay = retry_after
                         continue
 
                     if status == 200:
@@ -314,6 +318,8 @@ class CatalogueClient:
 
                     reason = f"HTTP {status}"
                     fatal = status not in {429, 500, 503}
+                    if not fatal:
+                        retry_after = self._retry_delay(response)
             except requests.Timeout as exc:
                 # ConnectTimeout también hereda de ConnectionError.
                 reason = type(exc).__name__

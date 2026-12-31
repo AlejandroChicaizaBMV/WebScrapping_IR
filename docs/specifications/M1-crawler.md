@@ -86,7 +86,7 @@ M1 aplica los mismos límites que M2. Evaluarlos antes de esperar o emitir otra 
 
 | Condición | Acción |
 |---|---|
-| `Retry-After` superior a 60 segundos | Detenerse sin dormir ni reintentar. Interpretar segundos o fecha HTTP. Si indica exactamente 60 segundos y cabe otro intento, esperar al menos 60 segundos. |
+| `Retry-After` superior a 60 segundos | Aplicar a HTTP 429, 500 y 503 y a redirecciones permitidas (301, 302, 303, 307 y 308) tras validar el destino, los ciclos y el límite de saltos. Interpretar segundos o fecha HTTP. Si supera 60 segundos, detenerse antes de esperar o enviar otra solicitud. Si indica exactamente 60 segundos y procede otra solicitud, esperar al menos 60 segundos. |
 | Tres respuestas HTTP 429 consecutivas | Detenerse en la tercera, aunque quede un reintento. Reiniciar el contador al recibir otro código HTTP. |
 | Cinco errores de conexión consecutivos | Contar `requests.ConnectionError` en toda la ejecución, excluyendo `ConnectTimeout`, y reiniciar al recibir cualquier respuesta HTTP. Detenerse en el quinto error. |
 
@@ -183,6 +183,9 @@ Chicaiza implementará pruebas con pytest. Murillo aportará casos propios con r
 | Fallo definitivo | Simular un 404 y, por separado, un PDF con estado 200 | Una petición por caso, error registrado y ninguna página inválida guardada. |
 | Fallo transitorio | Simular tres respuestas 503 y luego 200 | Cuatro solicitudes y esperas de 2, 4 y 8 segundos. Solo se guarda la respuesta válida. |
 | Limitación de solicitudes | Simular 429 con `Retry-After: 10` | Espera de al menos diez segundos antes del siguiente intento o detención documentada. |
+| Alcance de `Retry-After` | Simular 200, 404 y redirección externa con 120 segundos | Procesar el HTML válido o conservar el motivo del rechazo, sin esperar. |
+| Espera en redirecciones | Simular destinos permitidos con 10 y 120 segundos | Respetar 10 segundos antes del salto y detenerse con 120 sin solicitar el destino. |
+| Esquemas excluidos | Usar tarjetas con `javascript:`, `mailto:` y `ftp:` | Incrementar solo `out_of_scope` como clasificación y omitir las fichas del manifiesto. |
 | Límite de espera | Simular el primer 429 con 60 y 61 segundos, tanto en segundos como en fecha HTTP con reloj fijo | Con 60 se espera antes de reintentar. Con 61 se genera un parcial sin espera ni otra petición. |
 | Secuencia de 429 | Simular tres 429 seguidos y, en otra ejecución, 429, 503, 429 y 200 | El primer caso se detiene en la tercera respuesta. En el segundo, el 503 reinicia el contador y se alcanza el 200. |
 | Fallos de conexión | Probar el contador global con cuatro y cinco errores, una respuesta intermedia y un `ConnectTimeout`. Simular además una página sin respuesta. | El contador se activa en el quinto error, se reinicia con respuesta HTTP y excluye el timeout. La página aislada agota cuatro intentos y termina como parcial. |

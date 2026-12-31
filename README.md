@@ -31,7 +31,7 @@ En el editor, seleccionar `.venv\Scripts\python.exe` como intérprete. Los coman
 | Ruta | Contenido previsto |
 |---|---|
 | `docs/` | Arquitectura, diccionario de datos, especificaciones y registro de revisiones |
-| `src/` | Ocho módulos de Python. M1 está en desarrollo |
+| `src/` | Ocho módulos de Python. M1 implementado y validado con 50 páginas del catálogo y 1.000 URL únicas |
 | `tests/fixtures/` | Ejemplos locales para pruebas independientes y de integración |
 | `data/raw/` | Captura original local, excluida de Git. En la entrega se incluirá la copia o su referencia con manifiesto y hashes |
 | `data/processed/` | Extracciones, corpus, rankings y métricas |
@@ -98,7 +98,8 @@ El ejemplo `test_http_two_pages_with_real_parser` muestra cómo conectar las res
 |---|---|
 | `is_catalogue_url` | Restringe las solicitudes a la portada y al catálogo. Las pruebas rechazan fichas y dominios externos antes de enviar la petición. |
 | `CatalogueClient._request` | Aplica la pausa entre solicitudes, el identificador del proyecto y los tiempos de conexión y lectura. Un reloj y una espera sustituibles permiten verificar los límites sin dormir. |
-| `retry_after_seconds` y `_check_limits` | Interpretan segundos o fechas HTTP y aplican los límites. Las pruebas comparan 60 y 61 segundos, tres respuestas 429 y cinco errores de conexión. |
+| `_retry_delay` y `retry_after_seconds` | Interpretan segundos o fechas HTTP para 429, 500, 503 y redirecciones permitidas. Una espera superior a 60 segundos detiene el recorrido. |
+| `_check_limits` | Actualiza los contadores con cada respuesta HTTP. Las pruebas comprueban los límites de tres respuestas 429 y cinco errores de conexión consecutivos. |
 | `CatalogueClient.fetch` | Valida cada salto antes de seguirlo, con un máximo de cinco redirecciones y tres reintentos adicionales por página. Las pruebas distinguen errores recuperados de fallos definitivos. |
 | `parse_catalogue` | Verifica el tipo de contenido, los bytes y la presencia de tarjetas. Devuelve un `CataloguePage` con URL final, bytes y árbol HTML. Se prueban también PDF, cuerpo vacío y páginas sin tarjetas. |
 
