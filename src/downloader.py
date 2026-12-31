@@ -43,6 +43,12 @@ CRAWL_LOG_COLUMNS: tuple[str, ...] = (
 
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 DIGITS_ONLY_RE = re.compile(r"^[0-9]+$")
+_URL_USERINFO_RE = re.compile(r"(?i)((?:[a-z][a-z0-9+.-]*:)?//)[^\s/?#]*@")
+_SENSITIVE_QUERY_RE = re.compile(
+    r"(?i)([?&](?:api[_-]?key|access[_-]?token|id[_-]?token|refresh[_-]?token|"
+    r"token|password|passwd|pwd|secret|client[_-]?secret|auth(?:orization)?|"
+    r"session(?:id)?|cookie|set-cookie)=)([^&#\s]+)"
+)
 HTML_CONTENT_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 503})
@@ -115,8 +121,18 @@ def _format_utc(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _redact_sensitive_text(text: str) -> str:
+    redacted = _URL_USERINFO_RE.sub(r"\1***@", text)
+    return _SENSITIVE_QUERY_RE.sub(r"\1***", redacted)
+
+
+def _sanitize_url(url: str) -> str:
+    return _redact_sensitive_text(url.replace("\r", " ").replace("\n", " ").strip())
+
+
 def _sanitize_error(message: str, max_length: int) -> str:
     collapsed = " ".join(message.replace("\r", " ").replace("\n", " ").split())
+    collapsed = _redact_sensitive_text(collapsed)
     if not collapsed:
         return "Error desconocido"
     if len(collapsed) <= max_length:
@@ -144,14 +160,18 @@ def is_allowed_url(url: str, allowed_host: str = "books.toscrape.com") -> bool:
     """Valida esquema HTTP(S), ausencia de credenciales/fragmento y host exacto."""
     if not url or any(ch.isspace() for ch in url):
         return False
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+        _ = parts.port
+    except ValueError:
+        return False
     if parts.scheme.lower() not in {"http", "https"}:
         return False
     if parts.username is not None or parts.password is not None:
         return False
     if parts.fragment:
         return False
-    hostname = parts.hostname
     if hostname is None:
         return False
     return hostname.lower() == allowed_host.lower()
@@ -474,6 +494,7 @@ def download_manifest(
     consecutive_429 = 0
     consecutive_conn_errors = 0
     last_request_end: float | None = None
+    last_request_elapsed_ms = 0
     slept_since_last_request = 0.0
     total_attempts = cfg.max_retries + 1
 
@@ -488,7 +509,7 @@ def download_manifest(
         failed_row = CrawlLogRow(
             doc_id=row.doc_id,
             source_url=row.source_url,
-            final_url=final_url,
+            final_url=None if final_url is None else _sanitize_url(final_url),
             status="failed",
             http_status=http_status,
             fetched_at=_format_utc(now_utc_fn()),
@@ -503,7 +524,7 @@ def download_manifest(
         failed_docs.add(row.doc_id)
 
     def perform_get(url: str) -> tuple[object, int]:
-        nonlocal last_request_end, slept_since_last_request
+        nonlocal last_request_end, last_request_elapsed_ms, slept_since_last_request
         if last_request_end is not None:
             elapsed_since_last = (
                 monotonic_fn() - last_request_end
@@ -523,11 +544,13 @@ def download_manifest(
             )
         except Exception:
             req_end = monotonic_fn()
+            last_request_elapsed_ms = max(0, int(round((req_end - req_start) * 1000)))
             last_request_end = req_end
             slept_since_last_request = 0.0
             raise
         req_end = monotonic_fn()
         elapsed_ms = max(0, int(round((req_end - req_start) * 1000)))
+        last_request_elapsed_ms = elapsed_ms
         last_request_end = req_end
         slept_since_last_request = 0.0
         return resp, elapsed_ms
@@ -536,7 +559,7 @@ def download_manifest(
         log_exists = log_path.is_file() and log_path.stat().st_size > 0
         with log_path.open("a", encoding="utf-8", newline="") as log_file:
             writer = csv.DictWriter(
-                log_file, fieldnames=CRAWL_LOG_COLUMNS, lineterminator="\n"
+                log_file, fieldnames=CRAWL_LOG_COLUMNS, lineterminator="\r\n"
             )
             if not log_exists:
                 writer.writeheader()
@@ -583,11 +606,16 @@ def download_manifest(
                     elapsed_ms = 0
                     redirect_failed = False
 
-                    req_start_fallback = monotonic_fn()
                     try:
                         while True:
                             resp, elapsed_ms = perform_get(current_url)
                             status_code = int(resp.status_code)
+                            if status_code == 429:
+                                consecutive_429 += 1
+                            else:
+                                consecutive_429 = 0
+                            consecutive_conn_errors = 0
+
                             if status_code not in REDIRECT_STATUS_CODES:
                                 break
 
@@ -603,7 +631,23 @@ def download_manifest(
                                 redirect_failed = True
                                 break
 
-                            next_url = urljoin(current_url, location.strip())
+                            raw_location = location.strip()
+                            try:
+                                next_url = urljoin(current_url, raw_location)
+                            except ValueError as exc:
+                                record_failure(
+                                    row,
+                                    final_url=None,
+                                    http_status=status_code,
+                                    elapsed_ms=elapsed_ms,
+                                    error_text=(
+                                        f"Redirección HTTP {status_code} con Location "
+                                        f"inválido: {raw_location} ({exc})"
+                                    ),
+                                )
+                                redirect_failed = True
+                                break
+
                             if not is_allowed_url(next_url, cfg.allowed_host):
                                 record_failure(
                                     row,
@@ -644,10 +688,7 @@ def download_manifest(
                             redirects_followed += 1
                             current_url = next_url
                     except requests.ConnectTimeout as exc:
-                        elapsed_ms = max(
-                            0,
-                            int(round(((last_request_end or req_start_fallback) - req_start_fallback) * 1000)),
-                        )
+                        elapsed_ms = last_request_elapsed_ms
                         record_failure(
                             row,
                             final_url=None,
@@ -666,10 +707,7 @@ def download_manifest(
                             slept_since_last_request += wait_s
                         continue
                     except requests.ReadTimeout as exc:
-                        elapsed_ms = max(
-                            0,
-                            int(round(((last_request_end or req_start_fallback) - req_start_fallback) * 1000)),
-                        )
+                        elapsed_ms = last_request_elapsed_ms
                         record_failure(
                             row,
                             final_url=None,
@@ -688,10 +726,7 @@ def download_manifest(
                             slept_since_last_request += wait_s
                         continue
                     except requests.Timeout as exc:
-                        elapsed_ms = max(
-                            0,
-                            int(round(((last_request_end or req_start_fallback) - req_start_fallback) * 1000)),
-                        )
+                        elapsed_ms = last_request_elapsed_ms
                         record_failure(
                             row,
                             final_url=None,
@@ -709,10 +744,7 @@ def download_manifest(
                             slept_since_last_request += wait_s
                         continue
                     except requests.ConnectionError as exc:
-                        elapsed_ms = max(
-                            0,
-                            int(round(((last_request_end or req_start_fallback) - req_start_fallback) * 1000)),
-                        )
+                        elapsed_ms = last_request_elapsed_ms
                         consecutive_conn_errors += 1
                         record_failure(
                             row,
@@ -734,10 +766,7 @@ def download_manifest(
                             slept_since_last_request += wait_s
                         continue
                     except requests.RequestException as exc:
-                        elapsed_ms = max(
-                            0,
-                            int(round(((last_request_end or req_start_fallback) - req_start_fallback) * 1000)),
-                        )
+                        elapsed_ms = last_request_elapsed_ms
                         record_failure(
                             row,
                             final_url=None,
@@ -756,13 +785,6 @@ def download_manifest(
                     status_code = int(resp.status_code)
                     final_url = str(resp.url) if getattr(resp, "url", None) else current_url
                     reason = (getattr(resp, "reason", None) or "").strip()
-
-                    if status_code == 429:
-                        consecutive_429 += 1
-                        consecutive_conn_errors = 0
-                    else:
-                        consecutive_429 = 0
-                        consecutive_conn_errors = 0
 
                     if status_code == 200:
                         if not is_allowed_url(final_url, cfg.allowed_host):

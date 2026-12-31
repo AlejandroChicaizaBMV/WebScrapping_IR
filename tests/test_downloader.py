@@ -115,6 +115,8 @@ class FakeClock:
 def read_log_rows(log_path: Path) -> list[dict[str, str]]:
     raw = log_path.read_bytes()
     assert not raw.startswith(b"\xef\xbb\xbf")
+    assert b"\r\n" in raw
+    assert raw.count(b"\r\n") == raw.count(b"\n") == raw.count(b"\r")
     with log_path.open("r", encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle)
         assert tuple(reader.fieldnames or ()) == CRAWL_LOG_COLUMNS
@@ -993,7 +995,7 @@ def test_coverage_counts_unique_valid_docs_and_min_delay(tmp_path: Path) -> None
         now_utc_fn=lambda: BASE_NOW,
     )
     assert len(sleeps) == 1
-    assert sleeps[0] == pytest.approx(0.8)
+    assert sleeps[0] == pytest.approx(0.9)
     assert summary_1.valid_docs_total == 1
     assert summary_1.coverage == 0.5
 
@@ -1042,3 +1044,245 @@ def test_cli_exit_codes(
     assert ok_code == 0
     assert fake_session.closed is True
     assert "Cobertura: 1/1 (100.00%)" in captured.out
+def test_redirect_resets_consecutive_429_counter(tmp_path: Path) -> None:
+    doc_id = make_doc_id(BOOK_URL_1)
+    manifest = write_manifest(
+        tmp_path / "urls.csv",
+        [(doc_id, BOOK_URL_1, "https://books.toscrape.com/", "2026-12-30T18:00:00Z")],
+    )
+    session = FakeSession(
+        [
+            make_response(status_code=429, reason="Too Many Requests"),
+            make_response(status_code=429, reason="Too Many Requests"),
+            make_response(
+                status_code=302,
+                url=BOOK_URL_1,
+                headers={"Location": BOOK_URL_2},
+                reason="Found",
+            ),
+            make_response(status_code=429, url=BOOK_URL_2, reason="Too Many Requests"),
+            make_response(status_code=200, url=BOOK_URL_1, content=b"<html>ok</html>"),
+        ]
+    )
+    summary = download_manifest(
+        manifest,
+        tmp_path / "books",
+        tmp_path / "crawl_log.csv",
+        session=session,
+        sleep_fn=lambda _: None,
+        monotonic_fn=FakeClock().monotonic,
+        now_utc_fn=lambda: BASE_NOW,
+    )
+    assert len(session.calls) == 5
+    assert summary.downloaded_ok == 1
+    assert summary.failed_attempts == 3
+    assert summary.stopped_reason is None
+    assert summary.exit_code == 0
+
+
+def test_redirect_resets_consecutive_connection_errors(tmp_path: Path) -> None:
+    id1 = make_doc_id(BOOK_URL_1)
+    id2 = make_doc_id(BOOK_URL_2)
+    manifest = write_manifest(
+        tmp_path / "urls.csv",
+        [
+            (id1, BOOK_URL_1, "https://books.toscrape.com/", "2026-12-30T18:00:00Z"),
+            (id2, BOOK_URL_2, "https://books.toscrape.com/", "2026-12-30T18:00:01Z"),
+        ],
+    )
+    target = "https://books.toscrape.com/catalogue/destino_1/index.html"
+    session = FakeSession(
+        [
+            requests.ConnectionError("err 1"),
+            requests.ConnectionError("err 2"),
+            requests.ConnectionError("err 3"),
+            requests.ConnectionError("err 4"),
+            make_response(
+                status_code=302,
+                url=BOOK_URL_2,
+                headers={"Location": target},
+                reason="Found",
+            ),
+            requests.ConnectionError("err tras 302"),
+            make_response(status_code=200, url=BOOK_URL_2, content=b"<html>ok</html>"),
+        ]
+    )
+    summary = download_manifest(
+        manifest,
+        tmp_path / "books",
+        tmp_path / "crawl_log.csv",
+        session=session,
+        sleep_fn=lambda _: None,
+        monotonic_fn=FakeClock().monotonic,
+        now_utc_fn=lambda: BASE_NOW,
+    )
+    assert len(session.calls) == 7
+    assert summary.downloaded_ok == 1
+    assert summary.valid_docs_total == 1
+    assert summary.stopped_reason is None
+    assert summary.exit_code == 0
+
+
+def test_malformed_redirect_location_fails_and_continues(tmp_path: Path) -> None:
+    id1 = make_doc_id(BOOK_URL_1)
+    id2 = make_doc_id(BOOK_URL_2)
+    manifest = write_manifest(
+        tmp_path / "urls.csv",
+        [
+            (id1, BOOK_URL_1, "https://books.toscrape.com/", "2026-12-30T18:00:00Z"),
+            (id2, BOOK_URL_2, "https://books.toscrape.com/", "2026-12-30T18:00:01Z"),
+        ],
+    )
+    session = FakeSession(
+        [
+            make_response(
+                status_code=302,
+                url=BOOK_URL_1,
+                headers={"Location": "https://["},
+                reason="Found",
+            ),
+            make_response(status_code=200, url=BOOK_URL_2, content=b"<html>ok2</html>"),
+        ]
+    )
+    log_path = tmp_path / "crawl_log.csv"
+    summary = download_manifest(
+        manifest,
+        tmp_path / "books",
+        log_path,
+        session=session,
+        sleep_fn=lambda _: None,
+        monotonic_fn=FakeClock().monotonic,
+        now_utc_fn=lambda: BASE_NOW,
+    )
+    assert len(session.calls) == 2
+    rows = read_log_rows(log_path)
+    assert [r["status"] for r in rows] == ["failed", "ok"]
+    assert rows[0]["http_status"] == "302"
+    assert rows[0]["final_url"] == ""
+    assert "Location inválido" in rows[0]["error"]
+    assert summary.valid_docs_total == 1
+    assert summary.stopped_reason is None
+    assert summary.exit_code == 0
+
+
+def test_exception_elapsed_ms_excludes_courtesy_and_backoff_sleeps(
+    tmp_path: Path,
+) -> None:
+    id1 = make_doc_id(BOOK_URL_1)
+    id2 = make_doc_id(BOOK_URL_2)
+    manifest = write_manifest(
+        tmp_path / "urls.csv",
+        [
+            (id1, BOOK_URL_1, "https://books.toscrape.com/", "2026-12-30T18:00:00Z"),
+            (id2, BOOK_URL_2, "https://books.toscrape.com/", "2026-12-30T18:00:01Z"),
+        ],
+    )
+    now = {"t": 0.0}
+
+    def mono() -> float:
+        return now["t"]
+
+    def fake_sleep(seconds: float) -> None:
+        now["t"] += seconds
+
+    class TimedSession:
+        def __init__(self) -> None:
+            self.steps = [
+                (0.10, make_response(status_code=404, url=BOOK_URL_1, reason="Not Found")),
+                (0.10, requests.ReadTimeout("slow read")),
+                (0.15, requests.ConnectTimeout("slow connect")),
+            ]
+
+        def get(self, _url: str, **_kwargs: object) -> object:
+            dur, outcome = self.steps.pop(0)
+            now["t"] += dur
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+    log_path = tmp_path / "crawl_log.csv"
+    download_manifest(
+        manifest,
+        tmp_path / "books",
+        log_path,
+        config=DownloaderConfig(max_retries=1),
+        session=TimedSession(),
+        sleep_fn=fake_sleep,
+        monotonic_fn=mono,
+        now_utc_fn=lambda: BASE_NOW,
+    )
+    rows = read_log_rows(log_path)
+    assert [r["elapsed_ms"] for r in rows] == ["100", "100", "150"]
+
+
+@pytest.mark.parametrize(
+    "bad_location",
+    [
+        "https://usuario_prueba:secreto_prueba@example.com/libro",
+        "https://usuario_prueba:secreto_prueba@[",
+        "https://usuario_prueba:secreto_prueba@books.toscrape.com/catalogue/x/index.html",
+        "https://example.com/libro?token=tok_secreto_123",
+    ],
+)
+def test_redirect_sensitive_data_redacted_in_crawl_log(
+    tmp_path: Path, bad_location: str
+) -> None:
+    doc_id = make_doc_id(BOOK_URL_1)
+    manifest = write_manifest(
+        tmp_path / "urls.csv",
+        [(doc_id, BOOK_URL_1, "https://books.toscrape.com/", "2026-12-30T18:00:00Z")],
+    )
+    log_path = tmp_path / "crawl_log.csv"
+    session = FakeSession(
+        [
+            make_response(
+                status_code=302,
+                url=BOOK_URL_1,
+                headers={"Location": bad_location},
+                reason="Found",
+            )
+        ]
+    )
+    download_manifest(
+        manifest,
+        tmp_path / "books",
+        log_path,
+        session=session,
+        sleep_fn=lambda _: None,
+        monotonic_fn=FakeClock().monotonic,
+        now_utc_fn=lambda: BASE_NOW,
+    )
+    assert len(session.calls) == 1
+    raw_text = log_path.read_text(encoding="utf-8")
+    assert "usuario_prueba" not in raw_text
+    assert "secreto_prueba" not in raw_text
+    assert "tok_secreto_123" not in raw_text
+    assert "***" in raw_text
+    rows = read_log_rows(log_path)
+    assert rows[0]["status"] == "failed"
+    assert rows[0]["http_status"] == "302"
+
+
+def test_crawl_log_uses_rfc4180_crlf(tmp_path: Path) -> None:
+    doc_id = make_doc_id(BOOK_URL_1)
+    manifest = write_manifest(
+        tmp_path / "urls.csv",
+        [(doc_id, BOOK_URL_1, "https://books.toscrape.com/", "2026-12-30T18:00:00Z")],
+    )
+    log_path = tmp_path / "crawl_log.csv"
+    download_manifest(
+        manifest,
+        tmp_path / "books",
+        log_path,
+        session=FakeSession([make_response(content=b"<html>crlf</html>")]),
+        sleep_fn=lambda _: None,
+        monotonic_fn=FakeClock().monotonic,
+        now_utc_fn=lambda: BASE_NOW,
+    )
+    raw = log_path.read_bytes()
+    assert raw.startswith(
+        b"doc_id,source_url,final_url,status,http_status,fetched_at,"
+        b"elapsed_ms,bytes,html_path,sha256,error\r\n"
+    )
+    assert raw.endswith(b"\r\n")
+    assert raw.count(b"\r\n") == raw.count(b"\n") == raw.count(b"\r") == 2
