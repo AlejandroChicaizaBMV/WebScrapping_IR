@@ -1,13 +1,19 @@
 """M1. Descubrimiento de fichas de Books to Scrape."""
 
+import csv
 import hashlib
+import json
 import re
+import sys
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.parse import urljoin, urlsplit
 
 import requests
@@ -20,6 +26,14 @@ USER_AGENT = "WebScrapping_IR-academic/1.0"
 TIMEOUT = (5, 15)
 BACKOFF = (2, 4, 8)
 MAX_REDIRECTS = 5
+MANIFEST_FIELDS = ("doc_id", "source_url", "catalogue_url", "discovered_at")
+
+
+def utc_timestamp(value: datetime) -> str:
+    """Usa el mismo formato UTC para el manifiesto y el resumen."""
+    if value.utcoffset() is None:
+        raise ValueError("La fecha requiere zona horaria")
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def normalize_url(base_url: str, href: str | None) -> str | None:
@@ -82,9 +96,7 @@ class Catalogue:
         cards = page.select("article.product_pod")
         if not cards:
             raise ValueError("No se encontraron tarjetas de libros")
-        if discovered_at.utcoffset() is None:
-            raise ValueError("La fecha de descubrimiento requiere zona horaria")
-        timestamp = discovered_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        timestamp = utc_timestamp(discovered_at)
 
         for position, card in enumerate(cards, start=1):
             self.raw_urls += 1
@@ -358,7 +370,7 @@ class CrawlResult:
             f"Se identificaron {self.unique_urls} fichas únicas frente a las 1000 anunciadas. "
             f"Páginas obtenidas: {len(self.pages)}. Duplicados: {self.catalogue.duplicates_discarded}. "
             f"Enlaces inválidos: {self.catalogue.invalid_links}. "
-            f"Fuera del alcance: {self.catalogue.out_of_scope}. Estado: {self.status}."
+            f"Fuera del alcance: {self.catalogue.out_of_scope}. Estado del recorrido: {self.status}."
         )
 
 
@@ -425,3 +437,121 @@ def crawl_catalogue(client: CatalogueClient) -> CrawlResult:
         raise RuntimeError("Los contadores de tarjetas no coinciden")
     result.finished_at = client.now()
     return result
+
+
+@contextmanager
+def atomic_output(destination: Path) -> Iterator[Path]:
+    """Sustituye el destino solo si la escritura y la validación terminan bien."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(
+        dir=destination.parent, prefix=destination.name + ".", suffix=".tmp", delete=False
+    ) as handle:
+        temporary = Path(handle.name)
+    try:
+        # En Windows hay que cerrar el archivo antes de renombrarlo.
+        yield temporary
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def validate_manifest(path: Path, catalogue: Catalogue) -> None:
+    """Contrasta el CSV cerrado con el registro de primeras apariciones."""
+    with path.open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream, strict=True)
+        if reader.fieldnames != list(MANIFEST_FIELDS):
+            raise ValueError("Cabecera del manifiesto incorrecta")
+        seen_ids = set()
+        for url, expected in catalogue.rows.items():
+            row = next(reader, None)
+            if row != expected or row["source_url"] != url or not all(row.values()):
+                raise ValueError(f"Fila ausente o incorrecta para {url}")
+            if not is_book_url(url) or not is_catalogue_url(row["catalogue_url"]):
+                raise ValueError(f"Dirección fuera del alcance para {url}")
+            datetime.strptime(row["discovered_at"], "%Y-%m-%dT%H:%M:%SZ")
+            if row["doc_id"] != document_id(url) or row["doc_id"] in seen_ids:
+                raise ValueError(f"Identificador incorrecto o repetido para {url}")
+            seen_ids.add(row["doc_id"])
+        if next(reader, None) is not None:
+            raise ValueError("El manifiesto contiene filas adicionales")
+
+
+def write_manifest(destination: Path, catalogue: Catalogue) -> None:
+    """Publica las cuatro columnas acordadas con M2 en orden de descubrimiento."""
+    with atomic_output(destination) as temporary:
+        with temporary.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=MANIFEST_FIELDS)
+            writer.writeheader()
+            writer.writerows(catalogue.rows.values())
+        validate_manifest(temporary, catalogue)
+
+
+def write_summary(destination: Path, summary: dict) -> None:
+    """Si falta el resumen, el llamador debe detener la entrega a M2."""
+    try:
+        with atomic_output(destination) as temporary:
+            text = json.dumps(summary, ensure_ascii=False, indent=2)
+            temporary.write_text(text + "\n", encoding="utf-8", newline="\n")
+    except OSError as exc:
+        print(f"No se pudo guardar {destination}: {exc}", file=sys.stderr)
+        raise
+
+
+def save_crawl_result(result: CrawlResult, root: Path = Path(".")) -> dict:
+    """Guarda una ejecución finalizada y devuelve el resumen de lo publicado."""
+    if result.finished_at is None:
+        raise ValueError("El recorrido todavía no ha terminado")
+    processed = root / "data/processed"
+    complete = processed / "urls.csv"
+    summary_path = processed / "crawl_summary.json"
+    catalogue = result.catalogue
+    summary = {
+        "status": "partial",
+        "started_at": utc_timestamp(result.started_at),
+        "finished_at": utc_timestamp(result.finished_at),
+        "output_manifest": None,
+        "previous_complete_preserved": False,
+        "pages_visited": result.pages_visited,
+        "pages_failed": result.pages_failed,
+        "raw_urls": catalogue.raw_urls,
+        "unique_urls": result.unique_urls,
+        "duplicates_discarded": catalogue.duplicates_discarded,
+        "invalid_links": catalogue.invalid_links,
+        "out_of_scope": catalogue.out_of_scope,
+        "cycles_avoided": result.cycles_avoided,
+        "errors": catalogue.errors.copy(),
+        "catalogue_pages": [],
+        "count_note": result.count_note,
+    }
+    # Si se interrumpe el guardado, un resumen anterior no debe autorizar la entrega.
+    write_summary(summary_path, summary)
+    status = result.status
+    for number, (url, content) in enumerate(result.pages.items(), start=1):
+        page = root / "data/raw/catalogue" / f"page-{number:03d}.html"
+        try:
+            with atomic_output(page) as temporary:
+                temporary.write_bytes(content)
+        except OSError as exc:
+            status = "partial"
+            summary["errors"].append({
+                "url": url, "reason": f"{page.relative_to(root).as_posix()}: {exc}",
+                "recovered": False,
+            })
+        else:
+            summary["catalogue_pages"].append({"file": page.name, "catalogue_url": url})
+
+    manifest = complete if status == "complete" else processed / "urls.partial.csv"
+    relative_path = manifest.relative_to(root).as_posix()
+    try:
+        write_manifest(manifest, catalogue)
+    except (OSError, ValueError, csv.Error) as exc:
+        summary["errors"].append({
+            "url": HOME_URL, "reason": f"{relative_path}: {exc}", "recovered": False,
+        })
+    else:
+        summary["output_manifest"] = relative_path
+        summary["status"] = status
+    if summary["status"] == "partial":
+        summary["previous_complete_preserved"] = complete.is_file()
+    write_summary(summary_path, summary)
+    return summary

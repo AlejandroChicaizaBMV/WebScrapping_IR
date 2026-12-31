@@ -89,7 +89,7 @@ En [`crawl_catalogue(client)`](src/crawler.py), la cola `pending` comienza con l
 
 El recorrido conserva los bytes y clasifica las tarjetas antes de examinar el siguiente enlace. Así, un fallo de navegación posterior permite recuperar las fichas de la página actual. Se comprueba que el indicador de página avance de uno en uno y que el total anunciado se mantenga. Las URL se obtienen del HTML.
 
-El resultado `CrawlResult` contiene `pages` (URL final y bytes en orden de visita), `catalogue.rows` (filas del manifiesto), `catalogue.errors` (incidencias y recuperaciones) y los contadores del recorrido. El estado inicial es `partial`. Solo cambia a `complete` al confirmar el final del catálogo. El resultado se conserva en memoria hasta implementar la escritura de HTML, CSV y JSON.
+El resultado `CrawlResult` contiene `pages` (URL final y bytes en orden de visita), `catalogue.rows` (filas del manifiesto), `catalogue.errors` (incidencias y recuperaciones) y los contadores del recorrido. El estado inicial es `partial`. Solo cambia a `complete` al confirmar el final del catálogo.
 
 | Comprobación local | Resultado esperado |
 |---|---|
@@ -97,6 +97,27 @@ El resultado `CrawlResult` contiene `pages` (URL final y bytes en orden de visit
 | Error 404 en la segunda página | Estado parcial, una página fallida y dos filas de la portada. |
 | Retorno a la portada por enlace o redirección | Se detecta el ciclo antes de repetir la petición. |
 | 50 páginas sintéticas | 50 solicitudes simuladas, 49 pausas simuladas y 1.000 identificadores únicos. |
+
+### M1 · Guardado de HTML, CSV y JSON
+
+Para probar el guardado en carpetas temporales sin contactar el sitio ni modificar `data/`, ejecutar desde la raíz del repositorio
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -v tests/test_crawler.py -k test_save_
+```
+
+Después de `result = crawl_catalogue(client)`, llamar a `summary = save_crawl_result(result)` desde la raíz del proyecto. El segundo argumento opcional permite elegir otra raíz. El guardado crea los directorios necesarios.
+
+| Archivo | Contenido |
+|---|---|
+| `data/raw/catalogue/page-001.html`, … | Bytes originales de las páginas válidas en orden de visita. Consultar `catalogue_pages` para identificar los archivos de esta ejecución, ya que pueden quedar capturas anteriores. |
+| `data/processed/urls.csv` | Fichas únicas del recorrido completo, incluso si el total difiere de 1.000. |
+| `data/processed/urls.partial.csv` | Diagnóstico de un recorrido incompleto o de un fallo al guardar HTML. Se conserva el CSV completo anterior. |
+| `data/processed/crawl_summary.json` | Estado de publicación, fechas, contadores, incidencias, correspondencia de páginas y nombre del manifiesto publicado. |
+
+Cada archivo se escribe en un temporal del mismo directorio. Antes de sustituir el CSV, M1 lo vuelve a leer y verifica la cabecera, las filas en orden y los identificadores. Si falla esta operación, `output_manifest` queda en `null`. El resumen se guarda primero como `partial` para evitar que una interrupción deje vigente una confirmación anterior. Si falla la escritura del resumen, M1 informa por la salida de error y lanza una excepción.
+
+**Entrega a M2.** Comprobar que el guardado terminó sin excepción y que el resumen de la ejecución indica `status = complete` y `output_manifest = data/processed/urls.csv`. El reemplazo es atómico por archivo. Si falla la actualización final del JSON, puede existir un CSV nuevo sin confirmación. M2 debe esperar a que se confirme la entrega.
 
 ## Inicio del desarrollo
 

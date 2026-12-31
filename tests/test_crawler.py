@@ -1,6 +1,7 @@
 """Pruebas locales de M1. No requieren conexión a Books to Scrape."""
 
 import csv
+import json
 from datetime import datetime, timedelta
 from email.utils import format_datetime
 from io import BytesIO
@@ -13,7 +14,7 @@ from bs4 import BeautifulSoup
 
 from crawler import (
     Catalogue, CatalogueClient, FetchError, crawl_catalogue, document_id, is_book_url,
-    next_catalogue_url, normalize_url,
+    next_catalogue_url, normalize_url, save_crawl_result,
 )
 
 
@@ -485,7 +486,7 @@ def test_crawl_uses_redirected_url_as_base(client):
     assert result.status == "complete"
 
 
-def test_crawl_simulated_fifty_pages(client):
+def test_crawl_simulated_fifty_pages(client, tmp_path):
     # Solo el servidor simulado conoce las rutas de las siguientes páginas.
     urls = [HOME] + [HOME + f"catalogue/page-{n}.html" for n in range(2, 51)]
     replies = []
@@ -510,3 +511,208 @@ def test_crawl_simulated_fifty_pages(client):
     assert len({row["doc_id"] for row in result.catalogue.rows.values()}) == 1000
     assert result.count_note is None
     assert result.catalogue.errors == []
+    summary = save_crawl_result(result, tmp_path)
+    assert summary["count_note"] is None
+    assert summary["catalogue_pages"][-1]["file"] == "page-050.html"
+    with (tmp_path / summary["output_manifest"]).open(encoding="utf-8", newline="") as stream:
+        assert len(list(csv.DictReader(stream))) == 1000
+
+
+@pytest.fixture
+def complete_result(client):
+    client.session.get.side_effect = [response(), response(url=PAGE_2, body=SECOND)]
+    return crawl_catalogue(client)
+
+
+def read_summary(root):
+    raw = (root / "data/processed/crawl_summary.json").read_bytes()
+    return json.loads(raw.decode("utf-8"))
+
+
+def test_save_complete_matches_reference(complete_result, tmp_path):
+    summary = save_crawl_result(complete_result, tmp_path)
+    assert read_summary(tmp_path) == summary == {
+        "status": "complete",
+        "started_at": "2026-12-30T18:00:00Z",
+        "finished_at": "2026-12-30T18:00:00Z",
+        "output_manifest": "data/processed/urls.csv",
+        "previous_complete_preserved": False,
+        "pages_visited": 2,
+        "pages_failed": 0,
+        "raw_urls": 4,
+        "unique_urls": 3,
+        "duplicates_discarded": 1,
+        "invalid_links": 0,
+        "out_of_scope": 0,
+        "cycles_avoided": 0,
+        "errors": [],
+        "catalogue_pages": [
+            {"file": "page-001.html", "catalogue_url": HOME},
+            {"file": "page-002.html", "catalogue_url": PAGE_2},
+        ],
+        "count_note": complete_result.count_note,
+    }
+    assert "3 fichas únicas" in summary["count_note"]
+    expected = (FIXTURES / "expected_urls.csv").read_text(encoding="utf-8")
+    assert (tmp_path / summary["output_manifest"]).read_bytes() == expected.replace(
+        "\n", "\r\n"
+    ).encode("utf-8")
+    assert not (tmp_path / "data/processed/urls.partial.csv").exists()
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
+def test_save_original_bytes_after_retry(client, tmp_path):
+    body = FIRST + "<!-- Edición · año -->\r\n".encode("utf-8")
+    client.session.get.side_effect = [
+        response(503), response(body=body), response(url=PAGE_2, body=SECOND)
+    ]
+    summary = save_crawl_result(crawl_catalogue(client), tmp_path)
+    folder = tmp_path / "data/raw/catalogue"
+    assert [page.read_bytes() for page in sorted(folder.iterdir())] == [body, SECOND]
+    assert summary["status"] == "complete"
+    assert summary["errors"][0]["recovered"] is True
+    assert not (tmp_path / "data/raw/books").exists()
+
+
+def test_save_csv_quotes_commas_in_url(client, tmp_path):
+    first = FIRST.replace(b'998/index.html"', b'998/index.html?tags=a,b"')
+    client.session.get.side_effect = [response(body=first), response(url=PAGE_2, body=SECOND)]
+    summary = save_crawl_result(crawl_catalogue(client), tmp_path)
+    with (tmp_path / summary["output_manifest"]).open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.reader(stream))
+    assert len(rows[2]) == 4
+    assert rows[2][1] == BOOK + "?tags=a,b"
+
+
+@pytest.mark.parametrize("bad_link", ['<a>title</a>', '<a href=""></a>', '<a href="#only"></a>'])
+def test_save_classified_cards_and_external_next(client, tmp_path, bad_link):
+    extra = f"""
+        <article class="product_pod"><h3>{bad_link}</h3></article>
+        <article class="product_pod"><h3><a href="https://example.org/book">External</a></h3></article>
+        <li class="next"><a href="https://example.org/next">next</a></li>
+    """
+    second = SECOND.replace(b"Page 2 of 2", b"Page 2 of 3") + extra.encode()
+    first = FIRST.replace(b"Page 1 of 2", b"Page 1 of 3")
+    client.session.get.side_effect = [response(body=first), response(url=PAGE_2, body=second)]
+    save_crawl_result(crawl_catalogue(client), tmp_path)
+    summary = read_summary(tmp_path)
+    assert summary["raw_urls"] == 6 and summary["unique_urls"] == 3
+    assert summary["duplicates_discarded"] == summary["invalid_links"] == summary["out_of_scope"] == 1
+    assert len(summary["errors"]) == 2
+    assert "fuera" in summary["errors"][-1]["reason"]
+    assert summary["status"] == "partial"
+    with (tmp_path / summary["output_manifest"]).open(encoding="utf-8", newline="") as stream:
+        assert len(list(csv.DictReader(stream))) == 3
+
+
+@pytest.mark.parametrize("previous", [True, False])
+@pytest.mark.parametrize("status", [404, 503])
+def test_save_partial_after_failed_page(client, tmp_path, previous, status):
+    complete = tmp_path / "data/processed/urls.csv"
+    original = (FIXTURES / "expected_urls.csv").read_bytes()
+    if previous:
+        complete.parent.mkdir(parents=True)
+        complete.write_bytes(original)
+    attempts = 4 if status == 503 else 1
+    client.session.get.side_effect = [response()] + [
+        response(status, url=PAGE_2) for _ in range(attempts)
+    ]
+    save_crawl_result(crawl_catalogue(client), tmp_path)
+    summary = read_summary(tmp_path)
+    assert summary["status"] == "partial"
+    assert summary["output_manifest"] == "data/processed/urls.partial.csv"
+    assert summary["previous_complete_preserved"] is previous
+    assert summary["pages_visited"] == 2 and summary["pages_failed"] == 1
+    assert summary["raw_urls"] == summary["unique_urls"] == 2
+    assert summary["catalogue_pages"] == [{"file": "page-001.html", "catalogue_url": HOME}]
+    assert len(summary["errors"]) == attempts
+    assert summary["errors"][-1]["http_status"] == status
+    assert summary["errors"][-1]["recovered"] is False
+    assert not (tmp_path / "data/raw/catalogue/page-002.html").exists()
+    assert (tmp_path / summary["output_manifest"]).read_bytes().splitlines() == original.splitlines()[:3]
+    assert complete.exists() is previous
+    if previous:
+        assert complete.read_bytes() == original
+
+
+def test_save_failed_home_only_writes_header(client, tmp_path):
+    client.session.get.return_value = response(mime="application/pdf")
+    summary = save_crawl_result(crawl_catalogue(client), tmp_path)
+    assert summary["catalogue_pages"] == []
+    assert not list(tmp_path.rglob("*.html"))
+    assert (tmp_path / "data/processed/urls.partial.csv").read_bytes() == (
+        b"doc_id,source_url,catalogue_url,discovered_at\r\n"
+    )
+
+
+def test_save_html_denied_keeps_numbering(complete_result, tmp_path, monkeypatch):
+    write = Path.write_bytes
+
+    def deny_first(path, content):
+        if path.name.startswith("page-001.html"):
+            raise PermissionError("Acceso denegado")
+        return write(path, content)
+
+    monkeypatch.setattr(Path, "write_bytes", deny_first)
+    summary = save_crawl_result(complete_result, tmp_path)
+    assert summary["status"] == "partial"
+    assert summary["output_manifest"] == "data/processed/urls.partial.csv"
+    assert summary["catalogue_pages"] == [{"file": "page-002.html", "catalogue_url": PAGE_2}]
+    assert "page-001.html" in summary["errors"][-1]["reason"]
+    assert not (tmp_path / "data/processed/urls.csv").exists()
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
+@pytest.mark.parametrize("failure", ["interrupted", "duplicate", "truncated", "wrong_id"])
+def test_save_bad_csv_preserves_last_manifest(complete_result, tmp_path, monkeypatch, failure):
+    complete = tmp_path / "data/processed/urls.csv"
+    complete.parent.mkdir(parents=True)
+    complete.write_bytes(b"anterior")
+    original = csv.DictWriter.writerows
+
+    def corrupt(writer, rows):
+        rows = list(rows)
+        if failure == "interrupted":
+            writer.writerow(rows[0])
+            raise OSError("Disco lleno")
+        if failure == "duplicate":
+            rows.append(rows[0])
+        if failure == "truncated":
+            rows.pop()
+        return original(writer, rows)
+
+    if failure == "wrong_id":
+        complete_result.catalogue.rows[BOOK]["doc_id"] = "0" * 64
+    monkeypatch.setattr(csv.DictWriter, "writerows", corrupt)
+    save_crawl_result(complete_result, tmp_path)
+    summary = read_summary(tmp_path)
+    assert summary["status"] == "partial"
+    assert summary["output_manifest"] is None
+    assert summary["previous_complete_preserved"] is True
+    assert "data/processed/urls.csv" in summary["errors"][-1]["reason"]
+    assert complete.read_bytes() == b"anterior"
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
+@pytest.mark.parametrize("fail_on", [1, 2])
+def test_save_summary_denied_stops_delivery(complete_result, tmp_path, monkeypatch, capsys, fail_on):
+    replace = Path.replace
+    calls = 0
+
+    def deny_summary(path, destination):
+        nonlocal calls
+        if destination.name == "crawl_summary.json":
+            calls += 1
+            if calls == fail_on:
+                raise PermissionError("Acceso denegado")
+        return replace(path, destination)
+
+    monkeypatch.setattr(Path, "replace", deny_summary)
+    with pytest.raises(PermissionError):
+        save_crawl_result(complete_result, tmp_path)
+    assert "crawl_summary.json" in capsys.readouterr().err
+    if fail_on == 1:
+        assert not list(tmp_path.rglob("*.csv"))
+    else:
+        assert read_summary(tmp_path)["status"] == "partial"
+    assert not list(tmp_path.rglob("*.tmp"))
