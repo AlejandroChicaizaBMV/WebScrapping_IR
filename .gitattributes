@@ -1,0 +1,2 @@
+# Mantener los finales de línea RFC 4180 al extraer el manifiesto de M1.
+data/processed/urls.csv text eol=crlf
