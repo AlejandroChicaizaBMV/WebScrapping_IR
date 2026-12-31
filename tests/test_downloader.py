@@ -1286,3 +1286,132 @@ def test_crawl_log_uses_rfc4180_crlf(tmp_path: Path) -> None:
     )
     assert raw.endswith(b"\r\n")
     assert raw.count(b"\r\n") == raw.count(b"\n") == raw.count(b"\r") == 2
+def test_session_malformed_redirect_location_fails_and_continues(tmp_path: Path) -> None:
+    from requests.adapters import BaseAdapter
+
+    book_url_3 = "https://books.toscrape.com/catalogue/tercer_libro_3/index.html"
+    manifest = write_manifest(
+        tmp_path / "urls.csv",
+        [
+            (make_doc_id(BOOK_URL_1), BOOK_URL_1, "https://books.toscrape.com/", "2026-12-30T18:00:00Z"),
+            (make_doc_id(BOOK_URL_2), BOOK_URL_2, "https://books.toscrape.com/", "2026-12-30T18:00:01Z"),
+            (make_doc_id(book_url_3), book_url_3, "https://books.toscrape.com/", "2026-12-30T18:00:02Z"),
+        ],
+    )
+
+    class LocalAdapter(BaseAdapter):
+        def __init__(self) -> None:
+            super().__init__()
+            self.responses = [
+                (302, {"Location": "https://["}, b""),
+                (200, {"Content-Type": "text/html"}, b"<html>ok2</html>"),
+                (200, {"Content-Type": "text/html"}, b"<html>ok3</html>"),
+            ]
+            self.urls: list[str] = []
+
+        def send(
+            self, request: requests.PreparedRequest, **_kwargs: object
+        ) -> requests.Response:
+            self.urls.append(request.url or "")
+            status_code, headers, content = self.responses.pop(0)
+            resp = requests.Response()
+            resp.status_code = status_code
+            resp.url = request.url or ""
+            resp.headers.update(headers)
+            resp._content = content
+            resp.request = request
+            return resp
+
+        def close(self) -> None:
+            return None
+
+    adapter = LocalAdapter()
+    log_path = tmp_path / "crawl_log.csv"
+    with requests.Session() as session:
+        session.mount("https://", adapter)
+        summary = download_manifest(
+            manifest,
+            tmp_path / "books",
+            log_path,
+            session=session,
+            sleep_fn=lambda _: None,
+            monotonic_fn=FakeClock().monotonic,
+            now_utc_fn=lambda: BASE_NOW,
+        )
+
+    assert adapter.urls == [BOOK_URL_1, BOOK_URL_2, book_url_3]
+    rows = read_log_rows(log_path)
+    assert [r["status"] for r in rows] == ["failed", "ok", "ok"]
+    assert rows[0]["final_url"] == ""
+    assert rows[0]["http_status"] == ""
+    assert "Invalid IPv6 URL" in rows[0]["error"]
+    assert summary.failed_attempts == 1
+    assert summary.valid_docs_total == 2
+    assert summary.stopped_reason is None
+    assert summary.exit_code == 0
+
+
+def test_ok_row_sanitizes_sensitive_query_in_final_url(tmp_path: Path) -> None:
+    from requests.adapters import BaseAdapter
+
+    manifest = write_manifest(
+        tmp_path / "urls.csv",
+        [(make_doc_id(BOOK_URL_1), BOOK_URL_1, "https://books.toscrape.com/", "2026-12-30T18:00:00Z")],
+    )
+    redirect_target = (
+        "https://books.toscrape.com/catalogue/destino_ok/index.html"
+        "?token=dummy_value&lang=es"
+    )
+
+    class RedirectOkAdapter(BaseAdapter):
+        def __init__(self) -> None:
+            super().__init__()
+            self.responses = [
+                (302, {"Location": redirect_target}, b""),
+                (200, {"Content-Type": "text/html; charset=utf-8"}, b"<html>ok</html>"),
+            ]
+            self.urls: list[str] = []
+
+        def send(
+            self, request: requests.PreparedRequest, **_kwargs: object
+        ) -> requests.Response:
+            self.urls.append(request.url or "")
+            status_code, headers, content = self.responses.pop(0)
+            resp = requests.Response()
+            resp.status_code = status_code
+            resp.url = request.url or ""
+            resp.headers.update(headers)
+            resp._content = content
+            resp.request = request
+            return resp
+
+        def close(self) -> None:
+            return None
+
+    adapter = RedirectOkAdapter()
+    log_path = tmp_path / "crawl_log.csv"
+    with requests.Session() as session:
+        session.mount("https://", adapter)
+        summary = download_manifest(
+            manifest,
+            tmp_path / "books",
+            log_path,
+            session=session,
+            sleep_fn=lambda _: None,
+            monotonic_fn=FakeClock().monotonic,
+            now_utc_fn=lambda: BASE_NOW,
+        )
+
+    assert adapter.urls == [BOOK_URL_1, redirect_target]
+    raw_text = log_path.read_text(encoding="utf-8")
+    assert "dummy_value" not in raw_text
+    rows = read_log_rows(log_path)
+    assert len(rows) == 1
+    assert rows[0]["status"] == "ok"
+    assert rows[0]["http_status"] == "200"
+    assert rows[0]["final_url"] == (
+        "https://books.toscrape.com/catalogue/destino_ok/index.html"
+        "?token=***&lang=es"
+    )
+    assert summary.downloaded_ok == 1
+    assert summary.exit_code == 0

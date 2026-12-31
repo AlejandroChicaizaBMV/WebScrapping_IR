@@ -775,6 +775,20 @@ def download_manifest(
                             error_text=f"Error de solicitud HTTP: {exc}",
                         )
                         break
+                    except ValueError as exc:
+                        elapsed_ms = last_request_elapsed_ms
+                        consecutive_429 = 0
+                        consecutive_conn_errors = 0
+                        record_failure(
+                            row,
+                            final_url=None,
+                            http_status=None,
+                            elapsed_ms=elapsed_ms,
+                            error_text=(
+                                f"URL o Location inválido durante la solicitud HTTP: {exc}"
+                            ),
+                        )
+                        break
 
                     if redirect_failed:
                         consecutive_429 = 0
@@ -837,7 +851,7 @@ def download_manifest(
                         ok_row = CrawlLogRow(
                             doc_id=row.doc_id,
                             source_url=row.source_url,
-                            final_url=final_url,
+                            final_url=_sanitize_url(final_url),
                             status="ok",
                             http_status=status_code,
                             fetched_at=_format_utc(now_utc_fn()),
