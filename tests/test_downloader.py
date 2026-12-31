@@ -13,8 +13,8 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from src import downloader
-from src.downloader import (
+import downloader
+from downloader import (
     CRAWL_LOG_COLUMNS,
     DownloaderConfig,
     compute_coverage,
