@@ -1,5 +1,6 @@
 """M1. Descubrimiento de fichas de Books to Scrape."""
 
+import argparse
 import csv
 import hashlib
 import json
@@ -356,6 +357,7 @@ class CrawlResult:
     pages_visited: int = 0
     pages_failed: int = 0
     cycles_avoided: int = 0
+    interrupted: bool = False
 
     @property
     def unique_urls(self) -> int:
@@ -374,7 +376,9 @@ class CrawlResult:
         )
 
 
-def crawl_catalogue(client: CatalogueClient) -> CrawlResult:
+def crawl_catalogue(
+    client: CatalogueClient, *, progress: Callable[[int, int, int], None] | None = None
+) -> CrawlResult:
     """Recorre los enlaces reales desde la portada sin solicitar las fichas."""
     result = CrawlResult(started_at=client.now())
     catalogue = result.catalogue
@@ -391,6 +395,14 @@ def crawl_catalogue(client: CatalogueClient) -> CrawlResult:
         first_error = len(client.errors)
         try:
             page = client.fetch(url, visited=visited)
+        except KeyboardInterrupt:
+            # La espera entre peticiones también ocurre dentro de fetch.
+            result.interrupted = True
+            result.pages_failed += 1
+            catalogue.errors.append({
+                "url": url, "reason": "Recorrido interrumpido con Ctrl+C", "recovered": False,
+            })
+            break
         except FetchError as exc:
             result.pages_failed += 1
             if isinstance(exc, RedirectCycle):
@@ -423,6 +435,8 @@ def crawl_catalogue(client: CatalogueClient) -> CrawlResult:
             catalogue.errors.append({"url": page.url, "reason": str(exc), "recovered": False})
             break
 
+        if progress is not None:
+            progress(number, total, result.unique_urls)
         if following is None:
             result.status = "complete"
             break
@@ -555,3 +569,78 @@ def save_crawl_result(result: CrawlResult, root: Path = Path(".")) -> dict:
         summary["previous_complete_preserved"] = complete.is_file()
     write_summary(summary_path, summary)
     return summary
+
+
+def check_output_dirs(root: Path) -> None:
+    """Comprueba la escritura antes de hacer la primera solicitud HTTP."""
+    for directory in (root / "data/raw/catalogue", root / "data/processed"):
+        directory.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=directory, suffix=".tmp") as probe:
+            probe.write(b"M1")
+
+
+def show_progress(number: int, total: int, unique: int) -> None:
+    """Informa de las páginas procesadas sin contar de nuevo los reintentos."""
+    print(f"Página {number}/{total} | Fichas únicas: {unique}", flush=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Ejecuta M1 y comunica a la terminal si la entrega a M2 está lista."""
+    parser = argparse.ArgumentParser(
+        prog="python -m src.crawler",
+        description="M1: recorre Books to Scrape y guarda el catálogo y el manifiesto.",
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "--check", action="store_true",
+        help="Comprueba la escritura en las carpetas de salida sin usar la red.",
+    )
+    parser.add_argument(
+        "--output-root", type=Path, default=Path.cwd(), metavar="RUTA",
+        help="Directorio donde se crea data/ (por defecto, el directorio actual).",
+    )
+    args = parser.parse_args(argv)
+    root = args.output_root
+    try:
+        check_output_dirs(root)
+        if args.check:
+            print(f"Escritura comprobada en {root / 'data'}. Sin solicitudes HTTP.")
+            return 0
+
+        print(f"M1 | Inicio del recorrido de {HOME_URL}", flush=True)
+        with requests.Session() as session:
+            result = crawl_catalogue(CatalogueClient(session), progress=show_progress)
+        summary = save_crawl_result(result, root)
+    except KeyboardInterrupt:
+        print("Ejecución interrumpida. No entregar a M2.", file=sys.stderr)
+        return 130
+    except OSError as exc:
+        print(f"Error de almacenamiento en {root}: {exc}. No entregar a M2.", file=sys.stderr)
+        return 1
+
+    print(
+        f"Estado: {summary['status']} | Visitas: {summary['pages_visited']} | "
+        f"Fallidas: {summary['pages_failed']} | Fichas únicas: {summary['unique_urls']} | "
+        f"Duplicados: {summary['duplicates_discarded']}"
+    )
+    print(f"Resumen: {root / 'data/processed/crawl_summary.json'}")
+    manifest = summary["output_manifest"]
+    if manifest:
+        print(f"Manifiesto: {root / manifest}")
+    if summary["count_note"]:
+        print(summary["count_note"])
+    if summary["status"] == "complete" and manifest == "data/processed/urls.csv":
+        print("Manifiesto listo para M2.")
+        return 0
+
+    for error in summary["errors"]:
+        if not error["recovered"]:
+            print(f"{error['url']}: {error['reason']}", file=sys.stderr)
+    if summary["previous_complete_preserved"]:
+        print("Se conserva el urls.csv anterior.", file=sys.stderr)
+    print("Ejecución incompleta. No entregar a M2.", file=sys.stderr)
+    return 130 if result.interrupted else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

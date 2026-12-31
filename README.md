@@ -39,6 +39,33 @@ En el editor, seleccionar `.venv\Scripts\python.exe` como intérprete. Los coman
 | `notebooks/experiments.ipynb` | Notebook de resultados, aún sin experimentos |
 | `.github/workflows/` | GitHub Actions ejecuta pytest con Python 3.11 en los PR hacia main y al actualizar main |
 
+## M1 · Ejecución desde PowerShell
+
+Desde la raíz del repositorio, consultar la ayuda y verificar los permisos de escritura sin contactar el sitio.
+
+```powershell
+.\.venv\Scripts\python.exe -m src.crawler --help
+.\.venv\Scripts\python.exe -m src.crawler --check
+```
+
+`--check` crea las carpetas de salida si faltan y prueba la escritura con archivos temporales. Para elegir otra raíz, añadir `--output-root "C:\ruta con espacios"`. M1 creará `data/` dentro de esa ruta.
+
+**Captura real.** Coordinar el horario con Murillo antes de ejecutar el siguiente comando. Sin `--check`, M1 comprueba las carpetas, recorre el sitio y guarda los resultados. La terminal muestra el avance por página y las rutas de salida.
+
+```powershell
+.\.venv\Scripts\python.exe -m src.crawler
+$LASTEXITCODE
+```
+
+| Código | Interpretación |
+|---|---|
+| 0 | La operación elegida finalizó correctamente. Solo la captura real puede confirmar la entrega a M2. |
+| 1 | Recorrido parcial o error de almacenamiento. Revisar la terminal y el resumen de esta ejecución, si se pudo guardar. |
+| 2 | Argumentos inválidos. Consultar `--help`. |
+| 130 | Interrupción con Ctrl+C. Durante una petición o espera HTTP se intenta guardar lo reunido como parcial. Fuera de esa fase puede no haber un resumen nuevo. |
+
+Para verificar la interfaz con respuestas simuladas, ejecutar `.\.venv\Scripts\python.exe -m pytest -q -k test_cli_`.
+
 ## M1 · Primer recorrido con datos locales
 
 Desde la raíz del repositorio, ejecutar primero el ejemplo de dos páginas, después las pruebas de M1 y finalmente toda la suite.

@@ -2,6 +2,8 @@
 
 import csv
 import json
+import subprocess
+import sys
 from datetime import datetime, timedelta
 from email.utils import format_datetime
 from io import BytesIO
@@ -14,7 +16,7 @@ from bs4 import BeautifulSoup
 
 from crawler import (
     Catalogue, CatalogueClient, FetchError, crawl_catalogue, document_id, is_book_url,
-    next_catalogue_url, normalize_url, save_crawl_result,
+    main, next_catalogue_url, normalize_url, save_crawl_result,
 )
 
 
@@ -716,3 +718,83 @@ def test_save_summary_denied_stops_delivery(complete_result, tmp_path, monkeypat
     else:
         assert read_summary(tmp_path)["status"] == "partial"
     assert not list(tmp_path.rglob("*.tmp"))
+
+
+def test_cli_module_check(tmp_path):
+    run = subprocess.run(
+        [sys.executable, "-m", "src.crawler", "--check", "--output-root", str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, timeout=15,
+    )
+    assert run.returncode == 0, run.stderr
+    assert b"Sin solicitudes HTTP" in run.stdout
+    for folder in ("data/raw/catalogue", "data/processed"):
+        assert list((tmp_path / folder).iterdir()) == []
+
+
+@pytest.fixture
+def cli_session(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    session = requests.Session()
+    session.get = Mock()
+    session.close = Mock(wraps=session.close)
+    monkeypatch.setattr(requests, "Session", lambda: session)
+    monkeypatch.setattr("crawler.CatalogueClient", lambda s: CatalogueClient(
+        s, sleep=Mock(), now=lambda: NOW
+    ))
+    return session
+
+
+@pytest.mark.parametrize("arg, code", [("--help", 0), ("--unknown", 2)])
+def test_cli_arguments_do_not_start_crawl(cli_session, tmp_path, arg, code):
+    with pytest.raises(SystemExit) as exit_info:
+        main([arg])
+    assert exit_info.value.code == code
+    cli_session.get.assert_not_called()
+    assert not (tmp_path / "data").exists()
+
+
+def test_cli_complete(cli_session, tmp_path, capsys):
+    cli_session.get.side_effect = [response(), response(url=PAGE_2, body=SECOND)]
+    assert main([]) == 0
+    output = capsys.readouterr()
+    assert "Página 1/2" in output.out and "Página 2/2" in output.out
+    assert "Fichas únicas: 3" in output.out
+    assert "listo para M2" in output.out and not output.err
+    assert read_summary(tmp_path)["output_manifest"] == "data/processed/urls.csv"
+    cli_session.close.assert_called_once()
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_cli_partial(cli_session, tmp_path, interrupted, capsys):
+    destination = tmp_path / "otra carpeta"
+    previous = destination / "data/processed/urls.csv"
+    previous.parent.mkdir(parents=True)
+    previous.write_bytes(b"anterior")
+    failure = KeyboardInterrupt() if interrupted else response(404, url=PAGE_2)
+    cli_session.get.side_effect = [response(), failure]
+    assert main(["--output-root", str(destination)]) == (130 if interrupted else 1)
+    output = capsys.readouterr()
+    assert "No entregar a M2" in output.err and "anterior" in output.err
+    assert ("Ctrl+C" if interrupted else "404") in output.err
+    summary = read_summary(destination)
+    assert summary["output_manifest"] == "data/processed/urls.partial.csv"
+    assert summary["unique_urls"] == 2
+    assert previous.read_bytes() == b"anterior"
+    cli_session.close.assert_called_once()
+
+
+def test_cli_blocked_output_before_http(cli_session, tmp_path, capsys):
+    (tmp_path / "data").write_bytes(b"archivo")
+    assert main([]) == 1
+    assert "Error de almacenamiento" in capsys.readouterr().err
+    cli_session.get.assert_not_called()
+
+
+def test_cli_failed_publication_blocks_handoff(cli_session, tmp_path, capsys):
+    cli_session.get.side_effect = [response(), response(url=PAGE_2, body=SECOND)]
+    (tmp_path / "data/processed/urls.csv").mkdir(parents=True)
+    assert main([]) == 1
+    output = capsys.readouterr()
+    assert "No entregar a M2" in output.err
+    assert "listo para M2" not in output.out
+    assert read_summary(tmp_path)["output_manifest"] is None
