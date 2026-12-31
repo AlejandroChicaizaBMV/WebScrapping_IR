@@ -1,0 +1,219 @@
+{
+  "status": "complete",
+  "started_at": "2026-12-31T04:07:39Z",
+  "finished_at": "2026-12-31T04:08:59Z",
+  "output_manifest": "data/processed/urls.csv",
+  "previous_complete_preserved": false,
+  "pages_visited": 50,
+  "pages_failed": 0,
+  "raw_urls": 1000,
+  "unique_urls": 1000,
+  "duplicates_discarded": 0,
+  "invalid_links": 0,
+  "out_of_scope": 0,
+  "cycles_avoided": 0,
+  "errors": [],
+  "catalogue_pages": [
+    {
+      "file": "page-001.html",
+      "catalogue_url": "https://books.toscrape.com/"
+    },
+    {
+      "file": "page-002.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-2.html"
+    },
+    {
+      "file": "page-003.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-3.html"
+    },
+    {
+      "file": "page-004.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-4.html"
+    },
+    {
+      "file": "page-005.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-5.html"
+    },
+    {
+      "file": "page-006.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-6.html"
+    },
+    {
+      "file": "page-007.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-7.html"
+    },
+    {
+      "file": "page-008.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-8.html"
+    },
+    {
+      "file": "page-009.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-9.html"
+    },
+    {
+      "file": "page-010.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-10.html"
+    },
+    {
+      "file": "page-011.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-11.html"
+    },
+    {
+      "file": "page-012.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-12.html"
+    },
+    {
+      "file": "page-013.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-13.html"
+    },
+    {
+      "file": "page-014.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-14.html"
+    },
+    {
+      "file": "page-015.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-15.html"
+    },
+    {
+      "file": "page-016.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-16.html"
+    },
+    {
+      "file": "page-017.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-17.html"
+    },
+    {
+      "file": "page-018.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-18.html"
+    },
+    {
+      "file": "page-019.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-19.html"
+    },
+    {
+      "file": "page-020.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-20.html"
+    },
+    {
+      "file": "page-021.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-21.html"
+    },
+    {
+      "file": "page-022.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-22.html"
+    },
+    {
+      "file": "page-023.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-23.html"
+    },
+    {
+      "file": "page-024.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-24.html"
+    },
+    {
+      "file": "page-025.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-25.html"
+    },
+    {
+      "file": "page-026.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-26.html"
+    },
+    {
+      "file": "page-027.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-27.html"
+    },
+    {
+      "file": "page-028.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-28.html"
+    },
+    {
+      "file": "page-029.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-29.html"
+    },
+    {
+      "file": "page-030.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-30.html"
+    },
+    {
+      "file": "page-031.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-31.html"
+    },
+    {
+      "file": "page-032.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-32.html"
+    },
+    {
+      "file": "page-033.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-33.html"
+    },
+    {
+      "file": "page-034.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-34.html"
+    },
+    {
+      "file": "page-035.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-35.html"
+    },
+    {
+      "file": "page-036.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-36.html"
+    },
+    {
+      "file": "page-037.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-37.html"
+    },
+    {
+      "file": "page-038.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-38.html"
+    },
+    {
+      "file": "page-039.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-39.html"
+    },
+    {
+      "file": "page-040.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-40.html"
+    },
+    {
+      "file": "page-041.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-41.html"
+    },
+    {
+      "file": "page-042.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-42.html"
+    },
+    {
+      "file": "page-043.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-43.html"
+    },
+    {
+      "file": "page-044.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-44.html"
+    },
+    {
+      "file": "page-045.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-45.html"
+    },
+    {
+      "file": "page-046.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-46.html"
+    },
+    {
+      "file": "page-047.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-47.html"
+    },
+    {
+      "file": "page-048.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-48.html"
+    },
+    {
+      "file": "page-049.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-49.html"
+    },
+    {
+      "file": "page-050.html",
+      "catalogue_url": "https://books.toscrape.com/catalogue/page-50.html"
+    }
+  ],
+  "count_note": null
+}
