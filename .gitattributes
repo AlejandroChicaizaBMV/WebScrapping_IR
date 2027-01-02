@@ -2,3 +2,5 @@
 data/processed/urls.csv text eol=crlf
 data/processed/crawl_log.csv text eol=crlf
 data/gold_standard/sample_50.csv text eol=crlf
+data/processed/books_llm.csv text eol=crlf
+*.jsonl text eol=lf
